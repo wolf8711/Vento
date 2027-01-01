@@ -1390,6 +1390,16 @@ public final class UserAppInstrumentation extends Instrumentation {
                 require(TestExpiry.remaining(seconds,now)==0&&TestExpiry.label(seconds,now).equals("Срок истёк"),"Expiry equality not expired");
                 require(TestExpiry.label(seconds+1,now).equals("Осталось 1 мин")&&TestExpiry.label(seconds+86400,now).equals("Осталось 1 д"),"Expiry rounding wrong");
                 require(TestExpiry.lead(0)==3&&TestExpiry.lead(7)==7,"Invalid expiry lead");
+                for(String raw:new String[]{"1800000000","1800000000000","1800000000999","1800000000;expire=1800000000000"}){
+                    TestSubscriptions.ProviderInfo parsed=TestProviderMetadata.read("",key->"subscription-userinfo".equals(key)?"upload=3;total=100;expire="+raw:null,now).info;
+                    require(parsed.expire==1800000000L&&parsed.upload==3&&parsed.total==100,"Expiry units or quota not preserved");
+                }
+                for(String raw:new String[]{"1800000000;expire=1900000000","1800000000;expire=invalid","invalid;expire=1800000000","0;expire=1800000000","9223372036854775807","18446744073709551615","-1"}){
+                    TestSubscriptions.ProviderInfo parsed=TestProviderMetadata.read("",key->"subscription-userinfo".equals(key)?"upload=3;total=100;expire="+raw:null,now).info;
+                    require(parsed.expire==-1&&parsed.upload==3&&parsed.total==100&&TestExpiry.label(parsed.expire,now).isEmpty(),"Invalid expiry produced a warning");
+                }
+                TestSubscriptions.ProviderInfo hidden=TestProviderMetadata.read("#subscription-userinfo: expire=1800000000",key->"subscription-userinfo".equals(key)?"0":null,now).info;
+                require(hidden.expire==-1&&hidden.upload==-1&&hidden.total==-1,"Hidden usage resurrected inline metadata");
             });
             check("Scheduled refresh timing is conservative across all intervals",()->{
                 long hour=3600000L,base=100*hour;

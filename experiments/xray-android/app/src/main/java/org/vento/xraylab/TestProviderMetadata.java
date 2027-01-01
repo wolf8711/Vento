@@ -180,6 +180,7 @@ final class TestProviderMetadata {
         if(description.isEmpty()&&parts.length>1)description=parts[1].trim();
         String notice=displayText(value(header,inline,"announce","sub-info-text"),4096);
         long upload=-1,download=-1,total=-1,expire=-1;
+        boolean expirySeen=false,expiryInvalid=false;
         String account=value(header,inline,"subscription-userinfo");
         if(account.length()<=4096)for(String part:account.split(";")){
             String[] pair=part.split("=",2);if(pair.length!=2)continue;
@@ -188,11 +189,13 @@ final class TestProviderMetadata {
                 case "upload":upload=n;break;
                 case "download":download=n;break;
                 case "total":total=n;break;
-                case "expire":expire=n;break;
+                case "expire":
+                    if(n>32000000000L)n/=1000L;
+                    if(n<0||n>253402300799L||(expirySeen&&n!=expire))expiryInvalid=true;
+                    expirySeen=true;expire=n;break;
             }
         }
-        if(expire>32000000000L)expire/=1000L;
-        if(expire>253402300799L)expire=-1;
+        if(expiryInvalid)expire=-1;
         TestSubscriptions.ProviderInfo info=new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,
             number(value(header,inline,"profile-update-interval")),received,description,
             safeUrl(value(header,inline,"support-url")),safeUrl(value(header,inline,"profile-web-page-url","homepage")),
