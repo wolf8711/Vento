@@ -13,8 +13,9 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Explicit TCP port check, not a tunnel/protocol latency measurement. */
+/** Explicit direct TCP or IPv4 ICMP host check, never a tunnel/protocol latency measurement. */
 final class TestPing {
+    enum Method { TCP, ICMP }
     static final long FRESH_MS=15*60_000L;
     static final int TIME_BUDGET_MS=25_000, PER_ENDPOINT_MS=2500;
     private static final ExecutorService sockets=Executors.newFixedThreadPool(8,r->{
@@ -39,11 +40,21 @@ final class TestPing {
         @Override public boolean equals(Object other){return other instanceof Endpoint&&port==((Endpoint)other).port&&host.equals(((Endpoint)other).host);}
         @Override public int hashCode(){return Objects.hash(host,port);}
     }
-    static Endpoint endpoint(TestProfiles.Row row){
+    static Endpoint endpoint(TestProfiles.Row row){return endpoint(row,Method.TCP);}
+    static Endpoint endpoint(TestProfiles.Row row,Method method){
         TestProfiles.Profile p=row.profile;
         if(!TestNetworkRows.connectable(row)||p.group!=null||p.dependencies.length()>0)return null;
         JSONObject s=p.outbound.optJSONObject("settings"),stream=p.outbound.optJSONObject("streamSettings");
-        if(s==null||stream==null||"hysteria".equals(p.outbound.optString("protocol")))return null;
+        if(s==null)return null;
+        if(method==Method.ICMP){
+            String host=s.optString("address","");
+            if(host.isEmpty())return null;
+            // Host-only measurement: no port dependence or TCP fallback.
+            // IPv4 is the only actually demonstrated echo family so far.
+            if(InetAddresses.isNumericAddress(host)&&!(InetAddresses.parseNumericAddress(host) instanceof Inet4Address))return null;
+            return new Endpoint(host.toLowerCase(Locale.ROOT),0);
+        }
+        if(stream==null||"hysteria".equals(p.outbound.optString("protocol")))return null;
         int port=s.optInt("port",0);String address=s.optString("address","");
         if(address.isEmpty()||port<1||port>65535)return null;
         return new Endpoint(address,port);
@@ -56,40 +67,47 @@ final class TestPing {
     }
     static final class Batch {
         final Network network;
+        final Method method;
         final Map<Endpoint,Measurement> values;
         final boolean cancelled,partial;
         final int eligible,unsupported;
         Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,int eligible,int unsupported){
-            this(network,values,cancelled,false,eligible,unsupported);
+            this(network,values,cancelled,false,eligible,unsupported,Method.TCP);
         }
         Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,boolean partial,int eligible,int unsupported){
-            this.network=network;this.values=Collections.unmodifiableMap(new LinkedHashMap<>(values));
+            this(network,values,cancelled,partial,eligible,unsupported,Method.TCP);
+        }
+        Batch(Network network,Map<Endpoint,Measurement> values,boolean cancelled,boolean partial,int eligible,int unsupported,Method method){
+            this.network=network;this.method=Objects.requireNonNull(method);this.values=Collections.unmodifiableMap(new LinkedHashMap<>(values));
             this.cancelled=cancelled;this.partial=partial;this.eligible=eligible;this.unsupported=unsupported;
         }
-        Measurement lookup(TestProfiles.Row row){Measurement m=values.get(endpoint(row));return m!=null&&m.fresh()?m:null;}
+        Measurement lookup(TestProfiles.Row row){Measurement m=values.get(endpoint(row,method));return m!=null&&m.fresh()?m:null;}
     }
     // Process-only bounded cache. A new import/refresh receives a new encrypted
     // snapshot ID; no measurement data is written to disk or shared with providers.
     private static final LinkedHashMap<String,Batch> cache=new LinkedHashMap<>(16,0.75f,true);
-    static synchronized Batch cached(String id){return id==null?null:cache.get(id);}
+    private static String key(String id,Method method){return id+'|'+method.name();}
+    static synchronized Batch cached(String id){return cached(id,Method.TCP);}
+    static synchronized Batch cached(String id,Method method){return id==null?null:cache.get(key(id,method));}
     static synchronized void remember(String id,Batch batch){
         if(id==null||batch==null||(batch.cancelled&&!batch.partial))return;
-        cache.put(id,batch);
-        while(cache.size()>TestSubscriptions.MAX_GROUPS)cache.remove(cache.keySet().iterator().next());
+        cache.put(key(id,batch.method),batch);
+        while(cache.size()>TestSubscriptions.MAX_GROUPS*Method.values().length)cache.remove(cache.keySet().iterator().next());
     }
-    static synchronized void forget(String id){if(id!=null)cache.remove(id);}
+    static synchronized void forget(String id){if(id!=null)for(Method method:Method.values())cache.remove(key(id,method));}
     static synchronized void forgetFailures(){
         cache.replaceAll((id,batch)->{
             Map<Endpoint,Measurement> fresh=new LinkedHashMap<>();
             for(Map.Entry<Endpoint,Measurement> e:batch.values.entrySet())
                 if(e.getValue().ms>0&&e.getValue().fresh())fresh.put(e.getKey(),e.getValue());
-            return new Batch(batch.network,fresh,false,batch.eligible,batch.unsupported);
+            return new Batch(batch.network,fresh,false,false,batch.eligible,batch.unsupported,batch.method);
         });
     }
     static final class Check {
         final ConnectivityManager cm;
         final Network network;
         final TestPingSettings limits;
+        final Method method;
         final AtomicBoolean cancelled=new AtomicBoolean(),retired=new AtomicBoolean(),explicit=new AtomicBoolean();
         final java.util.concurrent.atomic.AtomicInteger completed=new java.util.concurrent.atomic.AtomicInteger();
         final Set<Socket> open=Collections.newSetFromMap(new ConcurrentHashMap<Socket,Boolean>());
@@ -107,12 +125,16 @@ final class TestPing {
         private final Resolver resolver;
         Check(ConnectivityManager cm,Network network){this(cm,network,TestPingSettings.DEFAULT);}
         Check(ConnectivityManager cm,Network network,TestPingSettings limits){
-            this(cm,network,limits,(n,host,signal,callback)->DnsResolver.getInstance().query(n,host,
+            this(cm,network,limits,Method.TCP);
+        }
+        Check(ConnectivityManager cm,Network network,TestPingSettings limits,Method method){
+            this(cm,network,limits,method,(n,host,signal,callback)->DnsResolver.getInstance().query(n,host,
                 DnsResolver.FLAG_NO_CACHE_LOOKUP|DnsResolver.FLAG_NO_CACHE_STORE,Runnable::run,signal,callback));
         }
         // Fixture seam; production always uses Android's network-bound resolver.
         Check(ConnectivityManager cm,Network network,Resolver resolver){this(cm,network,TestPingSettings.DEFAULT,resolver);}
-        Check(ConnectivityManager cm,Network network,TestPingSettings limits,Resolver resolver){this.cm=cm;this.network=network;this.limits=Objects.requireNonNull(limits);this.resolver=resolver;}
+        Check(ConnectivityManager cm,Network network,TestPingSettings limits,Resolver resolver){this(cm,network,limits,Method.TCP,resolver);}
+        Check(ConnectivityManager cm,Network network,TestPingSettings limits,Method method,Resolver resolver){this.cm=cm;this.network=network;this.limits=Objects.requireNonNull(limits);this.method=Objects.requireNonNull(method);this.resolver=resolver;}
         void cancel(){retired.set(true);stop();}
         void cancelExplicit(){explicit.set(true);stop();}
         boolean explicitStillValid(){return explicit.get()&&!retired.get()&&network.equals(physical(cm));}
@@ -155,6 +177,7 @@ final class TestPing {
         private Measurement measure(Endpoint ep,long deadline){
             if(!valid()||Thread.currentThread().isInterrupted()||SystemClock.elapsedRealtime()>=deadline)return null;
             long end=Math.min(deadline,SystemClock.elapsedRealtime()+limits.tcpMs);
+            if(method==Method.ICMP)return measureICMP(ep,end);
             try{
                 InetAddress[] addresses=resolve(ep.host,end).clone();
                 // One failed family/address must not occupy the entire endpoint budget.
@@ -180,10 +203,31 @@ final class TestPing {
             }catch(Exception e){/* keep diagnostics free of endpoint addresses */}
             return valid()&&!Thread.currentThread().isInterrupted()&&SystemClock.elapsedRealtime()<deadline?new Measurement(-1):null;
         }
+        private Measurement measureICMP(Endpoint ep,long end){
+            boolean attempted=false;
+            try{
+                ArrayList<InetAddress> v4=new ArrayList<>();
+                for(InetAddress addr:resolve(ep.host,end))if(addr instanceof Inet4Address&&!v4.contains(addr))v4.add(addr);
+                int count=Math.min(4,v4.size());
+                for(int index=0;index<count;index++){
+                    long left=end-SystemClock.elapsedRealtime();
+                    if(left<100||!valid()||Thread.currentThread().isInterrupted())break;
+                    int timeout=(int)Math.min(left,Math.max(100,left/(count-index)));
+                    TestIcmpEcho.Result echo=TestIcmpEcho.measure(cm,network,v4.get(index),timeout,this::valid);
+                    if(echo.status==TestIcmpEcho.Status.CANCELLED)return null;
+                    if(echo.status==TestIcmpEcho.Status.REPLY)return valid()?new Measurement(echo.ms):null;
+                    if(echo.status==TestIcmpEcho.Status.NO_REPLY)attempted=true;
+                }
+            }catch(Exception ignored){/* do not retain DNS/IP diagnostics */}
+            // Unavailable native capability / no IPv4 address is not a failed
+            // server. Only a genuine no-reply observation can be cached.
+            return attempted&&valid()&&!Thread.currentThread().isInterrupted()?new Measurement(-1):null;
+        }
         Batch run(List<TestProfiles.Row> rows,Batch previous){
+            if(previous!=null&&previous.method!=method)previous=null;
             LinkedHashSet<Endpoint> pending=new LinkedHashSet<>();
             int unsupported=0;
-            for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row);if(ep==null)unsupported++;else pending.add(ep);}
+            for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row,method);if(ep==null)unsupported++;else pending.add(ep);}
             int eligible=pending.size();
             Map<Endpoint,Measurement> values=new LinkedHashMap<>();
             // A second explicit run prioritizes any endpoints that were not yet measured.
@@ -222,8 +266,8 @@ final class TestPing {
             }
             if(invalid&&!partial)values.clear();
             if(partial&&previous!=null&&network.equals(previous.network))
-                for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row);Measurement old=previous.lookup(row);if(ep!=null&&old!=null)values.putIfAbsent(ep,old);}
-            return new Batch(network,values,invalid,partial,eligible,unsupported);
+                for(TestProfiles.Row row:rows){Endpoint ep=endpoint(row,method);Measurement old=previous.lookup(row);if(ep!=null&&old!=null)values.putIfAbsent(ep,old);}
+            return new Batch(network,values,invalid,partial,eligible,unsupported,method);
         }
     }
 }

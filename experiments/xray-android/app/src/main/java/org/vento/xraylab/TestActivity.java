@@ -73,19 +73,18 @@ public final class TestActivity extends Activity {
     private TestPing.Check pingCheck;
     private boolean pingCancelled;
     private TestHttpsBatch.Check httpsCheck;
-    private TestHttpsProbe.Method httpsMethod; // null = TCP, kept separate from AUTO ranking
+    private String globalPingMethod="TCP"; // direct ICMP is display-only, never AUTO ranking
     private static final String PING_PREFERENCES="ping-settings",PING_METHOD="method";
-    private TestHttpsProbe.Method loadPingMethod(){
+    private String loadPingMethod(){
         try{
             String saved=getSharedPreferences(PING_PREFERENCES,MODE_PRIVATE).getString(PING_METHOD,"TCP");
-            if("GET".equals(saved))return TestHttpsProbe.Method.GET;
-            if("HEAD".equals(saved))return TestHttpsProbe.Method.HEAD;
+            String valid=TestSubscriptions.Group.validPingMethod(saved);
+            if(!valid.isEmpty())return valid;
         }catch(ClassCastException ignored){} // legacy/corrupt preference falls back to TCP
-        return null;
+        return "TCP";
     }
     private void savePingMethod(){
-        getSharedPreferences(PING_PREFERENCES,MODE_PRIVATE).edit()
-            .putString(PING_METHOD,httpsMethod==null?"TCP":httpsMethod.name()).apply();
+        getSharedPreferences(PING_PREFERENCES,MODE_PRIVATE).edit().putString(PING_METHOD,globalPingMethod).apply();
     }
     private Button pingMode;
     private AlertDialog pingModeDialog,pingLimitsDialog,sourcePingDialog;
@@ -95,16 +94,21 @@ public final class TestActivity extends Activity {
     String httpsFixtureCertForTest; // same-package disposable instrumentation only; no intent or subscription input
     AlertDialog pingModeDialogForFixture(){return pingModeDialog;}
     private boolean pingBusy(){return pingCheck!=null||httpsCheck!=null;}
-    private TestHttpsProbe.Method effectivePingMethod(){
+    private String effectivePingChoice(){
         if(currentGroup>=0&&currentGroup<groups.size()){
             String value=groups.get(currentGroup).sourcePingMethod;
-            if("TCP".equals(value))return null;
-            if("GET".equals(value))return TestHttpsProbe.Method.GET;
-            if("HEAD".equals(value))return TestHttpsProbe.Method.HEAD;
+            if(!value.isEmpty())return value;
         }
-        return httpsMethod;
+        return globalPingMethod;
     }
-    private String pingMethodName(){TestHttpsProbe.Method effective=effectivePingMethod();return effective==null?"TCP":"HTTPS "+effective.name();}
+    private TestHttpsProbe.Method effectivePingMethod(){
+        String value=effectivePingChoice();
+        if("GET".equals(value))return TestHttpsProbe.Method.GET;
+        if("HEAD".equals(value))return TestHttpsProbe.Method.HEAD;
+        return null;
+    }
+    private TestPing.Method directPingMethod(){return "ICMP".equals(effectivePingChoice())?TestPing.Method.ICMP:TestPing.Method.TCP;}
+    private String pingMethodName(){TestHttpsProbe.Method effective=effectivePingMethod();return effective==null?directPingMethod().name():"HTTPS "+effective.name();}
     private TestHttpsBatch.Batch cachedHttps(){return TestHttpsBatch.cached(currentSnapshot(),effectivePingMethod());}
     private void cancelPing(){pingCancelled=true;if(pingCheck!=null)pingCheck.cancel();if(httpsCheck!=null)httpsCheck.cancel();}
     private void stopPingExplicitly(){pingCancelled=true;if(pingCheck!=null)pingCheck.cancelExplicit();if(httpsCheck!=null)httpsCheck.cancelExplicit();}
@@ -114,7 +118,9 @@ public final class TestActivity extends Activity {
         return currentGroup>=0&&currentGroup<groups.size()&&groups.get(currentGroup).result==imported
             ?groups.get(currentGroup).snapshotId:null;
     }
+    // AUTO consumes only a TCP sample, irrespective of display choices.
     private TestPing.Batch cachedPing(){return TestPing.cached(currentSnapshot());}
+    private TestPing.Batch cachedDirectPing(){return TestPing.cached(currentSnapshot(),directPingMethod());}
     private Network displayNetwork;
     private ServerAdapter serverAdapter;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -160,7 +166,7 @@ public final class TestActivity extends Activity {
     };
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        httpsMethod=loadPingMethod();
+        globalPingMethod=loadPingMethod();
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         LinearLayout page=new LinearLayout(this);
@@ -527,7 +533,7 @@ public final class TestActivity extends Activity {
         deleteGroup.setEnabled(editable&&chosen);
         sourceRefresh.setEnabled(!busy&&!importing&&!initializing&&!storageError&&!pingBusy()&&chosen&&!groups.get(index).url.isEmpty());
         TestHttpsProbe.Method effective=effectivePingMethod();
-        ping.setText(!pingBusy()?(effective==null?"Пинг TCP":"Пинг "+effective.name()):"Остановить пинг");
+        ping.setText(!pingBusy()?(effective==null?"Пинг "+directPingMethod().name():"Пинг "+effective.name()):"Остановить пинг");
         ping.setContentDescription(!pingBusy()?"Пинг "+pingMethodName():"Остановить пинг");
         ping.setEnabled(pingBusy()&&!pingCancelled||editable&&chosen&&current!=null&&!imported.rows.isEmpty());
         pingMode.setEnabled(editable&&chosen);
@@ -831,7 +837,7 @@ public final class TestActivity extends Activity {
         }
         private void rebuild(String query){
             String needle=query.trim().toLowerCase(java.util.Locale.ROOT);
-            TestPing.Batch batch=cachedPing();
+            TestPing.Batch batch=cachedDirectPing();
             boolean valid=batch!=null&&batch.network.equals(displayNetwork);
             TestHttpsBatch.Batch https=cachedHttps();
             boolean httpsValid=https!=null&&https.network.equals(displayNetwork);
@@ -872,7 +878,7 @@ public final class TestActivity extends Activity {
             holder.subtitle.setTextColor(row.profile==null&&!marker?0xffdba66c:MUTED);
             holder.line.setBackground(chosen?holder.outline:null);
             holder.latency.setText("");holder.latency.setTextColor(MUTED);
-            TestPing.Batch cached=cachedPing();
+            TestPing.Batch cached=cachedDirectPing();
             if(!marker&&effectivePingMethod()!=null){
                 TestHttpsBatch.Batch batch=cachedHttps();
                 TestHttpsBatch.Measurement measured=batch!=null&&batch.network.equals(displayNetwork)?batch.lookup(originalPosition(position)):null;
@@ -883,9 +889,9 @@ public final class TestActivity extends Activity {
             }else if(!marker&&cached!=null&&cached.network.equals(displayNetwork)){
                 TestPing.Measurement measured=cached.lookup(row);
                 if(measured!=null){
-                    holder.latency.setText(measured.ms>0?measured.ms+" мс · TCP":"Нет ответа · TCP");
+                    holder.latency.setText(measured.ms>0?measured.ms+" мс · "+directPingMethod().name():"Нет ответа · "+directPingMethod().name());
                     holder.latency.setTextColor(measured.ms<0?0xffdba66c:measured.ms<=120?0xff6ed8a3:measured.ms<=250?0xffddbc73:MUTED);
-                }else if(row.profile!=null&&TestPing.endpoint(row)==null)holder.latency.setText("TCP —");
+                }else if(row.profile!=null&&TestPing.endpoint(row,directPingMethod())==null)holder.latency.setText(directPingMethod().name()+" —");
             }
             return convert;
         }
@@ -906,37 +912,38 @@ public final class TestActivity extends Activity {
             TestHttpsBatch.Measurement m=b!=null&&b.network.equals(displayNetwork)?b.lookup(position):null;
             return row+" · HTTPS "+effectivePingMethod().name()+" "+(m!=null?(m.result.ok?m.result.ms+" мс":"не подтверждён"):TestHttpsBatch.serialized(row)==null?"не применим":"не проверен");
         }
-        TestPing.Batch cached=cachedPing();
+        TestPing.Batch cached=cachedDirectPing();
         if(cached==null||!cached.network.equals(displayNetwork))return row.toString();
         TestPing.Measurement measured=cached.lookup(row);
-        if(measured!=null)return row+" · TCP "+(measured.ms>0?measured.ms+" мс":"нет ответа");
-        if(row.profile!=null&&TestPing.endpoint(row)==null)return row+" · TCP не применим";
+        if(measured!=null)return row+" · "+directPingMethod().name()+" "+(measured.ms>0?measured.ms+" мс":"нет ответа");
+        if(row.profile!=null&&TestPing.endpoint(row,directPingMethod())==null)return row+" · "+directPingMethod().name()+" не применим";
         return row.toString();
     }
     private void showPingSummary(){
         mainHandler.removeCallbacks(expirePing);
         if(effectivePingMethod()!=null){showHttpsSummary();return;}
-        TestPing.Batch batch=cachedPing();
+        TestPing.Batch batch=cachedDirectPing();
         if(batch==null||!batch.network.equals(displayNetwork)){
-            pingInfo.setText("TCP напрямую (без VPN) — доступность порта.");return;
+            pingInfo.setText(directPingMethod()==TestPing.Method.ICMP?"ICMP IPv4 напрямую (без VPN) — доступность IP, не туннеля.":"TCP напрямую (без VPN) — доступность порта.");return;
         }
         int fresh=0,ok=0;long nextExpiry=Long.MAX_VALUE;
         long now=SystemClock.elapsedRealtime();
         for(TestPing.Measurement m:batch.values.values())if(m.fresh()){fresh++;if(m.ms>0)ok++;nextExpiry=Math.min(nextExpiry,m.at+TestPing.FRESH_MS);}
         if(nextExpiry!=Long.MAX_VALUE)mainHandler.postDelayed(expirePing,Math.max(1,nextExpiry-now+1));
         if(fresh==0){
-            pingInfo.setText(batch.eligible==0?"TCP не применим к этим записям.":"Нет свежего TCP-замера. Повторите проверку.");return;
+            pingInfo.setText(batch.eligible==0?directPingMethod().name()+" не применим к этим записям.":"Нет свежего "+directPingMethod().name()+"-замера. Повторите проверку.");return;
         }
-        pingInfo.setText("TCP: "+fresh+" из "+batch.eligible+" адресов · ответили "+ok+
+        pingInfo.setText(directPingMethod().name()+": "+fresh+" из "+batch.eligible+" адресов · ответили "+ok+
             " · не применим к "+batch.unsupported+" записей"+(fresh<batch.eligible?" · повтор — оставшиеся":"")+"\nНапрямую (без VPN), не проверка интернета.");
     }
     private void choosePingMethod(){
         if(pingBusy()||importing||initializing)return;
         if(pingModeDialog!=null)pingModeDialog.dismiss();
-        String[] options={"TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер"};
+        String[] keys={"TCP","GET","HEAD","ICMP"};
+        String[] options={"TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер","ICMP IPv4 — доступность IP"};
         final TestSubscriptions.Group group=currentGroup>=0&&currentGroup<groups.size()?groups.get(currentGroup):null;
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Общий метод проверки").setSingleChoiceItems(options,httpsMethod==null?0:httpsMethod.ordinal()+1,(d,which)->{
-            httpsMethod=which==0?null:TestHttpsProbe.Method.values()[which-1];savePingMethod();d.dismiss();refreshState();refreshCatalogOrder();showPingSummary();
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("Общий метод проверки").setSingleChoiceItems(options,Math.max(0,java.util.Arrays.asList(keys).indexOf(globalPingMethod)),(d,which)->{
+            globalPingMethod=keys[which];savePingMethod();d.dismiss();refreshState();refreshCatalogOrder();showPingSummary();
         }).setNeutralButton("Тайм-аут",(d,w)->showPingLimits()).setNegativeButton("Отмена",null);
         if(group!=null&&!group.url.isEmpty())builder.setPositiveButton("Для подписки",(d,w)->chooseSourcePing(group));
         pingModeDialog=builder.create();
@@ -946,8 +953,8 @@ public final class TestActivity extends Activity {
         if(group==null||group.url.isEmpty()||pingBusy()||importing||initializing||storageError
             ||TestVpnService.active||TestVpnService.busy||currentGroup<0||currentGroup>=groups.size()||groups.get(currentGroup)!=group)return;
         if(sourcePingDialog!=null)sourcePingDialog.dismiss();
-        String[] values={"","TCP","GET","HEAD"};
-        String[] options={"Как в общих настройках","TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер"};
+        String[] values={"","TCP","GET","HEAD","ICMP"};
+        String[] options={"Как в общих настройках","TCP — доступность порта","HTTPS GET — через сервер","HTTPS HEAD — через сервер","ICMP IPv4 — доступность IP"};
         int[] picked={Math.max(0,java.util.Arrays.asList(values).indexOf(group.sourcePingMethod))};
         sourcePingDialog=new AlertDialog.Builder(this).setTitle("Метод пинга подписки")
             .setSingleChoiceItems(options,picked[0],(d,which)->picked[0]=which)
@@ -994,7 +1001,7 @@ public final class TestActivity extends Activity {
         final TestPingSettings expected=TestPingSettings.read(this);
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int margin=(int)(20*getResources().getDisplayMetrics().density);body.setPadding(margin,0,margin,0);
-        Spinner tcp=pingLimitChoice(body,"TCP · на сервер",new String[]{"1 сек","2,5 сек","4 сек"},TestPingSettings.index(TestPingSettings.TCP,expected.tcpMs),PING_TCP_TIMEOUT_ID);
+        Spinner tcp=pingLimitChoice(body,"TCP / ICMP · на сервер",new String[]{"1 сек","2,5 сек","4 сек"},TestPingSettings.index(TestPingSettings.TCP,expected.tcpMs),PING_TCP_TIMEOUT_ID);
         Spinner https=pingLimitChoice(body,"HTTPS · тайм-аут запроса",new String[]{"1,5 сек","3 сек","6 сек"},TestPingSettings.index(TestPingSettings.HTTPS,expected.httpsMs),PING_HTTPS_TIMEOUT_ID);
         Spinner budget=pingLimitChoice(body,"Время запуска новых проверок",new String[]{"25 сек","60 сек","120 сек"},TestPingSettings.index(TestPingSettings.BUDGET,expected.budgetMs),PING_BUDGET_ID);
         final AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Время проверки").setView(body)
@@ -1065,13 +1072,13 @@ public final class TestActivity extends Activity {
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         Network network=TestPing.physical(cm);
         if(network==null||scope.rows.isEmpty())return;
-        TestPing.Check check=new TestPing.Check(cm,network,TestPingSettings.read(this));
+        TestPing.Check check=new TestPing.Check(cm,network,TestPingSettings.read(this),directPingMethod());
         pingCheck=check;pingCancelled=false;
-        TestPing.Batch previous=TestPing.cached(snapshot);
-        refreshState();pingInfo.setText("TCP-проверка выбранной подписки…");
+        TestPing.Batch previous=TestPing.cached(snapshot,check.method);
+        refreshState();pingInfo.setText(check.method.name()+"-проверка выбранной подписки…");
         worker.execute(()->{
             long start=TestDiagnostics.now();
-            TestDiagnostics.event("PING_START rows="+scope.rows.size());
+            TestDiagnostics.event("PING_START method="+check.method.name()+" rows="+scope.rows.size());
             TestPing.Batch batch;
             try{batch=check.run(scope.rows,previous);}
             catch(Exception e){batch=null;}
@@ -1082,7 +1089,7 @@ public final class TestActivity extends Activity {
                 if(isDestroyed()||pingCheck!=check)return;
                 boolean stopped=pingCancelled||result==null||result.cancelled;
                 Network current=TestPing.physical(cm);
-                boolean exact=network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot())&&effectivePingMethod()==null;
+                boolean exact=network.equals(current)&&imported==scope&&java.util.Objects.equals(snapshot,currentSnapshot())&&effectivePingMethod()==null&&directPingMethod()==check.method;
                 boolean retain=stopped&&result!=null&&exact&&check.explicitStillValid()&&(result.partial||!result.cancelled);
                 pingCheck=null;pingCancelled=false;
                 if((!stopped&&exact)||retain)TestPing.remember(snapshot,result);

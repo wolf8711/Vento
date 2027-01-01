@@ -103,6 +103,49 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         }
         report.append("ICMP_PACKET_PARSER_PASS ipv4=6 ipv6=6\n");
     }
+    private void verifyIcmpBatchDispatch()throws Exception{
+        ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+        Network network=TestPing.physical(manager);
+        require(network!=null&&network.equals(icmpPhysical),"ICMP batch physical fixture absent");
+        String prefix="vless://b020a110-e78c-4c64-a819-dfcd29b82ea8@10.0.2.2:";
+        String suffix="?encryption=none&type=tcp&security=none#";
+        TestProfiles.Result rows=TestProfiles.parse(prefix+"1"+suffix+"ICMP-A\n"+prefix+"2"+suffix+"ICMP-B");
+        require(rows.rows.size()==2&&TestPing.endpoint(rows.rows.get(0))!=null&&TestPing.endpoint(rows.rows.get(1))!=null,
+            "ICMP two-port fixture import failed");
+        require(!TestPing.endpoint(rows.rows.get(0)).equals(TestPing.endpoint(rows.rows.get(1)))
+            &&TestPing.endpoint(rows.rows.get(0),TestPing.Method.ICMP).equals(TestPing.endpoint(rows.rows.get(1),TestPing.Method.ICMP)),
+            "Incorrect host-only dedup scope");
+        String snapshot=UUID.randomUUID().toString();
+        try{
+            Map<TestPing.Endpoint,TestPing.Measurement> tcpValues=new LinkedHashMap<>();
+            tcpValues.put(TestPing.endpoint(rows.rows.get(0)),new TestPing.Measurement(777));
+            TestPing.Batch tcp=new TestPing.Batch(network,tcpValues,false,2,0);
+            TestPing.remember(snapshot,tcp);
+            TestPing.Check check=new TestPing.Check(manager,network,TestPingSettings.DEFAULT,TestPing.Method.ICMP);
+            // Wrong-mode previous observations must not satisfy this real echo.
+            TestPing.Batch icmp=check.run(rows.rows,tcp);
+            require(!icmp.cancelled&&icmp.method==TestPing.Method.ICMP&&icmp.values.size()==1&&icmp.eligible==1&&icmp.unsupported==0,
+                "Exact ICMP host batch absent");
+            TestPing.Measurement a=icmp.lookup(rows.rows.get(0)),b=icmp.lookup(rows.rows.get(1));
+            require(a!=null&&a==b&&a.ms>0,"ICMP didn't share exact host echo");
+            TestPing.remember(snapshot,icmp);
+            require(TestPing.cached(snapshot)==tcp&&TestPing.cached(snapshot,TestPing.Method.ICMP)==icmp,
+                "ICMP overwrote TCP/AUTO display sample");
+            TestPing.Check stopped=new TestPing.Check(manager,network,TestPingSettings.DEFAULT,TestPing.Method.ICMP);
+            stopped.cancel();
+            TestPing.Batch retired=stopped.run(rows.rows,null);
+            require(retired.cancelled&&retired.values.isEmpty(),"Cancelled ICMP batch published");
+            TestPing.remember(snapshot,retired);
+            require(TestPing.cached(snapshot,TestPing.Method.ICMP)==icmp,"Cancelled ICMP overwrote sample");
+            TestSubscriptions.Group g=new TestSubscriptions.Group("Fixture","https://fixture.invalid/sub",rows,"BASE");
+            require(g.withPingMethod("ICMP").withSort("name").withResult(rows).sourcePingMethod.equals("ICMP"),
+                "ICMP source setting lost");
+        }finally{
+            TestPing.forget(snapshot);
+            require(TestPing.cached(snapshot)==null&&TestPing.cached(snapshot,TestPing.Method.ICMP)==null,"ICMP cache retirement");
+        }
+        report.append("XRAY_ICMP_BATCH_PASS real_echo=1 host_dedup=1 tcp_isolated=1 cancelled=1 retired=1 source_policy=1\n");
+    }
     private void verifyIcmpBlockedWhileVpn()throws Exception{
         ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
         require(TestVpnService.hasTunnelingPolicy()&&TestPing.physical(manager)==null,"ICMP VPN precondition absent");
@@ -321,6 +364,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 require(android.net.VpnService.prepare(context)==null,"VPN permission fixture absent");
                 stopService();
                 verifyIcmpEchoCapability();
+                verifyIcmpBatchDispatch();
                 payloads("baseline",false,false);
                 scenario("all",TestAppRouting.Mode.ALL,null,true,true,false);
                 scenario("include-self",TestAppRouting.Mode.INCLUDE,context.getPackageName(),true,false,true);
@@ -359,4 +403,3 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         }
     }
 }
-

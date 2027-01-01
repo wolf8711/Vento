@@ -166,5 +166,6 @@ timeout 240 adb shell am instrument -w -r -e split_core_port "$core_port" org.ve
 test "$(grep -Fxc "INSTRUMENTATION_RESULT: stream=SPLIT_CORE_PORT port=$core_port" "$OUT/instrumentation.txt")" = 1
 grep -Fx APP_FAILURES=0 "$OUT/instrumentation.txt"
 grep -Fx 'XRAY_ICMP_CAPABILITY_PASS ipv4_echo=2 ipv6_parser=1 cancel_before=1 vpn_denied=1 no_tcp_fallback=1' "$OUT/instrumentation.txt"
+grep -Fx 'XRAY_ICMP_BATCH_PASS real_echo=1 host_dedup=1 tcp_isolated=1 cancelled=1 retired=1 source_policy=1' "$OUT/instrumentation.txt"
 python3 experiments/xray-android/qa/verify-split-routing.py "$OUT/instrumentation.txt" "$OUT/peer.jsonl" | tee "$OUT/verification.txt"
 

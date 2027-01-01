@@ -97,6 +97,7 @@ PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
 test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 65
 grep -Fx 'SOURCE_PING_OVERRIDE_PASS inherited=1 head=1 get=1 cancel=1 persisted=1 stale=1 policy=1 exact=2' "$LAB/user-app.log"
+grep -Fx 'XRAY_SOURCE_ICMP_UI_PASS source=1 global=1 persisted=1 method_isolation=1 exact=2' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
   grep -Fx 'PING_EXPLICIT_STOP_PASS tcp=1 invalidation=1 https=1 no_fabricated=1' "$LAB/user-app.log"
 else
@@ -347,5 +348,3 @@ grep -Fx 'PASS UPGRADE_SEED' "$LAB/upgrade-seed.log"
 test "$(cat "$LAB/side-old-uid.log")" = "$(adb shell pm list packages -U org.vento.xraylab | grep '^package:org.vento.xraylab uid:')"
 test "$(cat "$LAB/side-old-hash.log")" = "$(adb exec-out run-as org.vento.xraylab cat no_backup/subscriptions-v1.enc | sha256sum)"
 echo "PASS SIDE_BY_SIDE_OLD_DATA_RETAINED_AFTER_FULL_SUITE" | tee -a "$LAB/side-by-side.log"
-
-

@@ -82,7 +82,7 @@ final class TestSubscriptions {
         private Group(String name,String url,TestProfiles.Result result,String format,ProviderInfo provider,String snapshotId,String localSort,boolean autoRefresh,long minimumMs,String pingMethod){
             this.name=name;this.url=url;this.result=result;this.format=format;this.provider=provider;this.snapshotId=snapshotId;this.localSort=TestCatalogSort.valid(localSort);this.autoRefresh=autoRefresh;this.refreshMinimumMs=TestRefreshTiming.sourceMinimum(minimumMs);this.sourcePingMethod=url.isEmpty()?"":validPingMethod(pingMethod);
         }
-        static String validPingMethod(String value){return "TCP".equals(value)||"GET".equals(value)||"HEAD".equals(value)?value:"";}
+        static String validPingMethod(String value){return "TCP".equals(value)||"GET".equals(value)||"HEAD".equals(value)||"ICMP".equals(value)?value:"";}
         Group withPingMethod(String value){return new Group(name,url,result,format,provider,snapshotId,localSort,autoRefresh,refreshMinimumMs,value);}
         Group withSort(String sort){return new Group(name,url,result,format,provider,snapshotId,sort,autoRefresh,refreshMinimumMs,sourcePingMethod);}
         Group withResult(TestProfiles.Result replacement){

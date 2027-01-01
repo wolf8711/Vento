@@ -3831,6 +3831,76 @@ public final class UserAppInstrumentation extends Instrumentation {
                     waitFor(()->groups()==n+2&&importReady(),"Reopen source ping Activity");
                     selectGroup(n,1);
                     runOnMainSync(()->require(ui.pingDisplay(0).matches(".*HTTPS HEAD [0-9]+ мс$"),"Persisted source HEAD not rendered"));
+                    // Select the appended actual ICMP row in the real source menu.
+                    open.run();
+                    runOnMainSync(()->{
+                        ListView list=ui.sourcePingDialogForFixture().getListView();
+                        require(list.getCount()==5,"ICMP missing from source menu");list.setSelection(4);
+                    });
+                    waitForIdleSync();
+                    runOnMainSync(()->{
+                        AlertDialog d=ui.sourcePingDialogForFixture();ListView list=d.getListView();
+                        View item=list.getChildAt(4-list.getFirstVisiblePosition());
+                        require(item!=null&&list.performItemClick(item,4,list.getItemIdAtPosition(4)),"Source ICMP row inaccessible");
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady(),"Save source ICMP");
+                    require(TestSubscriptions.load(context).get(n).sourcePingMethod.equals("ICMP")&&
+                        TestSubscriptions.load(context).get(n+1).sourcePingMethod.isEmpty()&&"GET".equals(prefs.getString("method","")),"ICMP changed wrong scope");
+                    require(TestPing.cached(a.snapshotId,TestPing.Method.ICMP)==null,"ICMP choice itself probed");
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                    waitFor(()->importReady(),"Source ICMP check");
+                    TestPing.Batch icmpA=TestPing.cached(a.snapshotId,TestPing.Method.ICMP);
+                    require(icmpA!=null&&icmpA.values.size()==1&&icmpA.lookup(rows.rows.get(0))!=null&&icmpA.lookup(rows.rows.get(0)).ms>0,
+                        "Source ICMP actual echo absent");
+                    require(TestPing.cached(b.snapshotId,TestPing.Method.ICMP)==null&&TestPing.cached(a.snapshotId)==null&&
+                        TestHttpsBatch.cached(a.snapshotId,TestHttpsProbe.Method.HEAD)==head&&TestHttpsBatch.cached(b.snapshotId,TestHttpsProbe.Method.GET)==get,
+                        "ICMP altered another source or method cache");
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*ICMP [0-9]+ мс$"),"Source ICMP label missing"));
+                    runOnMainSync(()->ui.finish());waitFor(()->ui.isDestroyed(),"Close source ICMP Activity");
+                    ui=(TestActivity)startActivitySync(new Intent(context,TestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    waitFor(()->groups()==n+2&&importReady(),"Reopen source ICMP Activity");
+                    selectGroup(n,1);
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*ICMP [0-9]+ мс$"),"Persisted source ICMP not rendered"));
+                    selectGroup(n+1,1);
+                    // The other source inherits the global method; choose ICMP
+                    // without changing A and verify a separately cached real echo.
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_MODE_ID).performClick());
+                    waitFor(()->{AtomicBoolean ok=new AtomicBoolean();runOnMainSync(()->{
+                        AlertDialog d=ui.pingModeDialogForFixture();ok.set(d!=null&&d.isShowing()&&d.getListView().getCount()==4);
+                    });return ok.get();},"Global ICMP choice missing");
+                    runOnMainSync(()->ui.pingModeDialogForFixture().getListView().setSelection(3));
+                    waitForIdleSync();
+                    runOnMainSync(()->{
+                        ListView list=ui.pingModeDialogForFixture().getListView();View item=list.getChildAt(3-list.getFirstVisiblePosition());
+                        require(item!=null&&list.performItemClick(item,3,list.getItemIdAtPosition(3)),"Global ICMP row inaccessible");
+                    });
+                    require("ICMP".equals(prefs.getString("method",""))&&TestSubscriptions.load(context).get(n+1).sourcePingMethod.isEmpty(),"Global ICMP not inherited");
+                    require(TestPing.cached(b.snapshotId,TestPing.Method.ICMP)==null,"Global preference itself probed");
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_ID).performClick());
+                    waitFor(()->importReady(),"Inherited source ICMP check");
+                    TestPing.Batch icmpB=TestPing.cached(b.snapshotId,TestPing.Method.ICMP);
+                    require(icmpB!=null&&icmpB.values.size()==1&&icmpB.lookup(rows.rows.get(0))!=null&&icmpB.lookup(rows.rows.get(0)).ms>0&&
+                        icmpB!=icmpA&&TestPing.cached(a.snapshotId,TestPing.Method.ICMP)==icmpA&&TestPing.cached(b.snapshotId)==null,"Inherited ICMP isolation");
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*ICMP [0-9]+ мс$"),"Inherited ICMP label missing"));
+                    runOnMainSync(()->ui.findViewById(TestActivity.PING_MODE_ID).performClick());
+                    waitFor(()->{AtomicBoolean ok=new AtomicBoolean();runOnMainSync(()->{
+                        AlertDialog d=ui.pingModeDialogForFixture();ok.set(d!=null&&d.isShowing()&&d.getListView().getChildCount()>=2);
+                    });return ok.get();},"Restore GET menu");
+                    runOnMainSync(()->{
+                        ListView list=ui.pingModeDialogForFixture().getListView();list.setSelection(1);
+                    });
+                    waitForIdleSync();
+                    runOnMainSync(()->{
+                        ListView list=ui.pingModeDialogForFixture().getListView();View item=list.getChildAt(1-list.getFirstVisiblePosition());
+                        require(item!=null&&list.performItemClick(item,1,list.getItemIdAtPosition(1)),"Global GET row inaccessible");
+                    });
+                    require("GET".equals(prefs.getString("method",""))&&TestSubscriptions.load(context).get(n).sourcePingMethod.equals("ICMP"),
+                        "Restored global GET changed source override");
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*HTTPS GET [0-9]+ мс$"),"GET cache lost after ICMP"));
+                    selectGroup(n,1);
+                    runOnMainSync(()->require(ui.pingDisplay(0).matches(".*ICMP [0-9]+ мс$"),"Source ICMP lost after global change"));
+                    report.append("XRAY_SOURCE_ICMP_UI_PASS source=1 global=1 persisted=1 method_isolation=1 exact=2\n");
                     open.run();
                     TestSubscriptions.Snapshot newer=TestSubscriptions.snapshot(context);
                     ArrayList<TestSubscriptions.Group> changed=new ArrayList<>(newer.groups);changed.set(n,changed.get(n).withPingMethod("TCP"));
