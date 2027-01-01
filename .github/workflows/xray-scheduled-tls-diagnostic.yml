@@ -1,0 +1,45 @@
+name: Exact Xray API33 scheduled TLS transport diagnostic
+on:
+  push:
+    branches: [qa/xray-scheduled-tls-diagnostic]
+    paths: ['.github/workflows/xray-scheduled-tls-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scheduled-tls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+          run-id: 53104539542
+          github-token: ${{ github.token }}
+      - name: Confirm exact prior runtime and prepare disposable emulator
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          chmod +x libxray-linux-x64/xray
+          command -v tcpdump
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Original two scheduled cases with loopback TCP header witness
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash .github/fixtures/xray-scheduled-tls-diagnostic/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-api33-scheduled-exact-tls-diagnostic
+          path: /tmp/xray-lab/scheduled/
+          if-no-files-found: warn
