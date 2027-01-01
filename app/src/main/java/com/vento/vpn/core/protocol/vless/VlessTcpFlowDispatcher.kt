@@ -54,9 +54,8 @@ class VlessTcpFlowDispatcher(
         try {
             workers.execute { runFlow(key, entry) }
         } catch (error: RuntimeException) {
-            entries.remove(key, entry)
-            entry.closed.set(true)
-            onClosed(key, error)
+            // The close path may already have retired this exact entry.
+            finish(key, entry, error)
             return false
         }
         return true
@@ -110,16 +109,23 @@ class VlessTcpFlowDispatcher(
     private fun runFlow(key: TcpFlowKey, entry: Entry) {
         var failure: Throwable? = null
         try {
+            if (entry.closed.get() || stopped.get()) return
             val profile = profileProvider() ?: throw IOException("Не выбран VLESS-профиль")
             val destination = InetAddress.getByAddress(parseIpv4(key.remoteAddress)).hostAddress
                 ?: throw IOException("Не удалось определить IPv4-адрес назначения")
             val connection = connectionFactory.open(profile, destination, key.remotePort)
-            if (entry.closed.get() || stopped.get()) {
+            val published = synchronized(lifecycleLock) {
+                if (entry.closed.get() || stopped.get() || entries[key] !== entry) false
+                else {
+                    entry.connection = connection
+                    true
+                }
+            }
+            if (!published) {
                 connection.close()
                 return
             }
-            entry.connection = connection
-            onReady(key)
+            if (!entry.closed.get()) onReady(key)
             val buffer = ByteArray(STREAM_BUFFER_SIZE)
             while (!entry.closed.get() && !stopped.get()) {
                 val count = connection.read(buffer)
@@ -135,10 +141,15 @@ class VlessTcpFlowDispatcher(
     }
 
     private fun finish(key: TcpFlowKey, entry: Entry, cause: Throwable?) {
-        if (!entry.closed.compareAndSet(false, true)) return
-        entries.remove(key, entry)
+        val connection = synchronized(lifecycleLock) {
+            if (!entry.closed.compareAndSet(false, true)) return
+            entries.remove(key, entry)
+            // Socket publication and retirement are atomic. A late factory
+            // result belongs to the worker and will be closed without publishing.
+            entry.connection.also { entry.connection = null }
+        }
         try {
-            entry.connection?.close()
+            connection?.close()
         } catch (_: IOException) {
             // Preserve the original flow result.
         }
@@ -146,10 +157,17 @@ class VlessTcpFlowDispatcher(
     }
 
     override fun close() {
-        if (!stopped.compareAndSet(false, true)) return
-        val snapshot = entries.entries.toList()
-        snapshot.forEach { (key, entry) -> finish(key, entry, null) }
-        workers.shutdownNow()
+        val snapshot = synchronized(lifecycleLock) {
+            if (!stopped.compareAndSet(false, true)) return
+            // Every map mutation holds the same lock. Kotlin toList() may
+            // otherwise observe size=1, followed by an empty iterator on EOF.
+            entries.entries.map { it.key to it.value }
+        }
+        try {
+            snapshot.forEach { (key, entry) -> finish(key, entry, null) }
+        } finally {
+            workers.shutdownNow()
+        }
     }
 
     private fun parseIpv4(value: String): ByteArray {
