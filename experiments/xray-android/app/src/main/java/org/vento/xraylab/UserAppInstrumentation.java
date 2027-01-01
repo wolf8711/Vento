@@ -3101,13 +3101,20 @@ public final class UserAppInstrumentation extends Instrumentation {
                     javax.net.ssl.SSLHandshakeException wrapped=new javax.net.ssl.SSLHandshakeException("fixture trust refusal");wrapped.initCause(new java.net.SocketException("fixture reset"));
                     require(!TestProofHttps.retryableTlsTransport(wrapped),"Wrapped certificate failure eligible for retry");
                     require(TestProofHttps.retryableTlsTransport(new java.net.SocketException("fixture reset")),"Socket transport refusal not eligible");
-                    require(TestAuto.https204(vpn,new URL("https://198.18.0.1:19520/auto204"),trust,current),"Pre-request reset recovery failed");
-                    require(current.get()==null&&TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&vpn.equals(TestVpnService.ownVpn(cm)),"Reset recovery changed route or leaked connection");
+                    // On the actual Android 14 TLS implementation, an abrupt
+                    // reset after ClientHello surfaces as SSLHandshakeException.
+                    // Ambiguous handshake failures remain denied, even with a
+                    // nested transport exception; only unambiguous transport
+                    // errors before the request can qualify for health retry.
+                    boolean resetBlocked=false;
+                    try{TestAuto.https204(vpn,new URL("https://198.18.0.1:19520/auto204"),trust,current);}
+                    catch(IOException expected){resetBlocked="tls_handshake".equals(TestProofHttps.failureKind(expected))&&!(expected instanceof TestProofHttps.BeforeRequestTlsTransport);}
+                    require(resetBlocked&&current.get()==null&&TestVpnService.active&&session==TestVpnService.connectedAtElapsed&&vpn.equals(TestVpnService.ownVpn(cm)),"Ambiguous handshake reset not denied or route/connection changed");
                     require(!TestAuto.https204(vpn,new URL("https://198.18.0.1:19518/auto204"),trust,current),"Non-204 response treated as verified");
                     javax.net.ssl.SSLContext system=javax.net.ssl.SSLContext.getInstance("TLS");system.init(null,null,null);
                     boolean rejected=false;try{TestAuto.https204(vpn,new URL("https://198.18.0.1:19519/auto204"),system.getSocketFactory(),current);}catch(IOException expected){rejected=true;}
                     require(rejected&&current.get()==null&&vpn.equals(TestVpnService.ownVpn(cm)),"Untrusted health TLS accepted or route changed");
-                    report.append("AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1 reset_recovered=1\n");
+                    report.append("AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1 handshake_reset_blocked=1\n");
                 }finally{
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove health retry fixture");}
                 }

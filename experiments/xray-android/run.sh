@@ -103,14 +103,13 @@ else
   grep -Fx 'PING_EXPLICIT_STOP_PASS tcp=1 invalidation=1 https=0 no_fabricated=1' "$LAB/user-app.log"
 fi
 grep -E '^PING_TIMING_UI_PASS deferred=1 cancel=1 persisted=1 stale=1 tcp_ms=[0-9]+ https=1 budget=60000$' "$LAB/user-app.log"
-grep -Fx 'AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1 reset_recovered=1' "$LAB/user-app.log"
+grep -Fx 'AUTO_TLS_RETRY_PASS exact_route=1 recovered=1 non204=1 untrusted_blocked=1 connection_closed=1 handshake_reset_blocked=1' "$LAB/user-app.log"
 test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19517' "$LAB/http.log")" = 2
 test "$(grep -Fc 'HEALTH_TLS_FIRST_CLIENT_HELLO' "$LAB/http.log")" = 1
 test "$(grep -Fc 'HEALTH_TLS_HTTP port=19517 attempt=2 code=204' "$LAB/http.log")" = 1
-test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19520' "$LAB/http.log")" = 2
+test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19520' "$LAB/http.log")" = 1
 test "$(grep -Fc 'HEALTH_TLS_FIRST_RESET_CLIENT_HELLO' "$LAB/http.log")" = 1
-test "$(grep -Fc 'HEALTH_TLS_HTTP port=19520 attempt=2 code=204' "$LAB/http.log")" = 1
-if grep -F 'HEALTH_TLS_HTTP port=19520 attempt=1' "$LAB/http.log"; then exit 1; fi
+if grep -F 'HEALTH_TLS_HTTP port=19520' "$LAB/http.log"; then exit 1; fi
 test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19518' "$LAB/http.log")" = 1
 test "$(grep -Fc 'HEALTH_TLS_HTTP port=19518 attempt=1 code=503' "$LAB/http.log")" = 1
 test "$(grep -Fc 'HEALTH_TLS_ACCEPT port=19519' "$LAB/http.log")" = 1
