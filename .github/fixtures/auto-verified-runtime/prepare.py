@@ -32,10 +32,44 @@ object AutoVerifiedRuntimeBoundary {
     @Volatile var onVerified: (() -> Unit)? = null
 }
 """)
+# Use the actual source refresh and the same presentation/scope builders as Home.
+# Only the DNS origin for this isolated connectivity fixture is provided locally.
+coordinator.with_name("NestedAutoRuntimeBridge.kt").write_text(r'''
+package com.vento.vpn.platform
+import android.content.Context
+import com.vento.vpn.core.profile.*
+object NestedAutoRuntimeBridge {
+    fun importScope(context: Context, url: String): AutoCandidateScope {
+        val prefs=context.getSharedPreferences("vento_subscriptions",Context.MODE_PRIVATE)
+        val store=VpnProfileStore(context)
+        val key=SubscriptionKey.stable(url)
+        synchronized(SubscriptionMutationLock.lock) {
+            check(prefs.edit().putStringSet("urls",prefs.getStringSet("urls",emptySet()).orEmpty()+url)
+                .putString("client_mode_$key","@vento").commit())
+        }
+        check(com.vento.vpn.ui.refreshHomeSubscriptionResult(context,prefs,store,url).getOrThrow()==2)
+        val ids=prefs.getStringSet("profiles_$key",emptySet()).orEmpty()
+        check(ids.size==2)
+        val profiles=profilesForSubscription(store.profiles(),ids,prefs.getString("profile_names_$key",null),null)
+        val groups=SingBoxConfigImporter.decodeGroups(prefs.getString("groups_$key",null))
+        val present=subscriptionListPresentation(profiles,groups,true).groups.single()
+        check(present.group.name=="AUTO Nested Games" && present.group.type=="fallback:ordered")
+        check(present.members.map{it.name}==listOf("Nested Rejected","Nested Working"))
+        val scope=providerGroupAutoScope(url,present)
+        check(scope.orderedFallback && scope.providerGroup!=null && scope.identities.toList()==present.group.memberTags)
+        check(scope.candidates.values.all{it.sourceUrl==url})
+        // Fixture-only DNS route for the isolated strict HTTPS target; the
+        // fetched group, members, names, order and scope are not modified.
+        check(prefs.edit().putString("runtime_policy_$key", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
+        return scope
+    }
+}
+''')
 shutil.copyfile(here / "AutoVerifiedRuntimeFixtureTest.kt",
     Path("app/src/androidTest/java/com/vento/vpn/platform/AutoVerifiedRuntimeFixtureTest.kt"))
 with Path("app/proguard-runtime-smoke.pro").open("a") as out:
     out.write("""
+-keep class com.vento.vpn.platform.NestedAutoRuntimeBridge { *; }
 -keep class com.vento.vpn.platform.AutoConnectCoordinator** { *; }
 -keep class com.vento.vpn.platform.AutoVerifiedRuntimeBoundary { *; }
 -keep class com.vento.vpn.platform.AutoRunRegistry** { *; }

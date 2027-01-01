@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from pathlib import Path
 lines = Path(sys.argv[1]).read_text().splitlines()
@@ -8,13 +9,27 @@ for marker in ["CA_PRESENT", "VERIFIED_WINNER iteration=0 browse=B", "VERIFIED_W
 proofs = [x for x in rows if x["event"] == "proof"]
 socks = [x for x in rows if x["event"] == "socks"]
 dns = [x for x in rows if x["event"] == "dns" and x["name"] == "fixture.vento.invalid" and x["qtype"] == 1 and x["answer"]]
-assert len(proofs) == 6, rows
+assert len(proofs) == 7, rows
 assert all(x["path"] == "/proof" and x["bytes"] > 0 and x["tls"] in ("TLSv1.2", "TLSv1.3") for x in proofs)
-assert len([x for x in socks if x["target"] == 38092]) == 6, rows
-assert len([x for x in socks if x["target"] == 38053]) >= 6, rows
-assert len(dns) >= 6, rows
+assert len([x for x in socks if x["target"] == 38092]) == 7, rows
+assert len([x for x in socks if x["target"] == 38053]) >= 7, rows
+assert len(dns) >= 7, rows
 assert all(x["listener"] in (38081, 38082) for x in socks), rows
 assert any(x["listener"] == 38082 and x["target"] is None for x in socks), rows
 assert all(x["listener"] == 38081 for x in socks if x["target"] is not None), rows
 assert not any(x["event"] == "unexpected_http" for x in rows), rows
-print("PASS: two verified AUTO winners, stale cases rejected, exact logical verified-to-verified rollback retained, six source-B HTTPS proofs, source-A rejected and browse C preserved")
+print("PASS: two verified AUTO winners, stale cases rejected, exact logical verified-to-verified rollback retained, six original source-B plus one nested source HTTPS proofs, source-A rejected and browse C preserved")
+
+nested=[re.search(r"NESTED_AUTO_ACTUAL_PASS nonce=([0-9a-f-]{36}) imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1$",line) for line in lines]
+nested=[m.group(1) for m in nested if m]
+assert len(nested)==1,nested
+matches=[x for x in rows if x.get("event")=="nested_auto_catalog"]
+assert [(x["nonce"],x["kind"]) for x in matches]==[(nested[0],"root"),(nested[0],"plain"),(nested[0],"encoded")],matches
+assert not any(x["identifying"] for x in matches if x["kind"]!="root"),matches
+last=rows.index(matches[-1])
+after=rows[last+1:]
+bad=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]==38082 and x["target"] is None]
+good=[i for i,x in enumerate(after) if x.get("event")=="socks" and x["listener"]==38081 and x["target"]==38092]
+assert bad and len(good)==1 and min(bad)<good[0],after
+assert len([x for x in after if x.get("event")=="proof"])==1,after
+print("NESTED_AUTO_HOST_PASS exact_catalog=3 leaf_identity_headers=0 ordered_rejected_then_verified=1 exact_proof=1")

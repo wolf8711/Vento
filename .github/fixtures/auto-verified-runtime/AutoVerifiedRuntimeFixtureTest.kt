@@ -312,6 +312,35 @@ class AutoVerifiedRuntimeFixtureTest {
                 if (existing) edit.putBoolean("protect_active_transitions", old) else edit.remove("protect_active_transitions")
                 check(edit.commit())
             }
+            // Resolve the actual HTTPS-published nested group through the same
+            // source refresh, source-local presentation and ordered scope as Home.
+            val nestedNonce=java.util.UUID.randomUUID().toString()
+            val nestedUrl="https://1.1.1.1:38094/nested-auto/$nestedNonce/root"
+            val nestedKey=SubscriptionKey.stable(nestedUrl)
+            val nestedScope=NestedAutoRuntimeBridge.importScope(app,nestedUrl)
+            assertEquals(listOf(a.identity,b.identity),nestedScope.identities.toList())
+            assertFalse(hasTun())
+            val nestedDone=AtomicReference<Pair<Boolean,String>?>(null)
+            val nestedWinner=AtomicReference<AutoCandidateChoice?>(null)
+            val nestedAttempts=java.util.concurrent.atomic.AtomicInteger()
+            val nestedStart=AutoConnectCoordinator.start(app,scope=nestedScope,
+                onProgress={if(it.contains("подключаю"))nestedAttempts.incrementAndGet()},
+                onFinished={success,message,winner->nestedWinner.set(winner);nestedDone.set(success to message)})
+            try {
+                await("Fetched nested fallback must verify second leaf",110000){nestedDone.get()!=null}
+                val finished=checkNotNull(nestedDone.get())
+                assertTrue(finished.second,finished.first)
+                assertEquals(2,nestedAttempts.get())
+                assertEquals(nestedUrl,nestedWinner.get()?.sourceUrl)
+                assertEquals(b.identity,status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null))
+                assertEquals(nestedKey,status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY,null))
+                assertEquals(nestedScope.providerGroup?.tag,status.getString(VentoVpnService.KEY_DESIRED_GROUP_TAG,null))
+                assertEquals(nestedScope.providerGroup?.fingerprint,status.getString(VentoVpnService.KEY_DESIRED_GROUP_FINGERPRINT,null))
+                assertEquals(VentoVpnService.STATUS_CONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
+                assertTrue(hasTun())
+                await("Nested AUTO released"){!autoRuns.busy()}
+                Log.i("AutoVerifiedFixture","NESTED_AUTO_ACTUAL_PASS nonce=$nestedNonce imported=2 ordered=1 rejected_first=1 verified_second=1 exact_source=1 fixture_dns=1")
+            } finally {nestedStart.set(true);stop()}
         } finally {
             if (hasTun() || VentoVpnService.serviceLive) stop()
             instrumentation.runOnMainSync { activity.finish() }

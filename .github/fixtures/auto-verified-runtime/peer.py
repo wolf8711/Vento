@@ -134,7 +134,44 @@ class SOCKS(socketserver.BaseRequestHandler):
         except (OSError, EOFError, AssertionError, UnicodeError, ValueError):
             pass
 
-for port, handler in [(38053, DNS), (38092, TLS), (38081, SOCKS), (38082, SOCKS), (38083, SOCKS)]:
+# Separate local HTTPS catalog origin, restricted by the runner to the exact
+# public-shaped literal and high port; never forwards traffic.
+catalog_tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+catalog_tls.load_cert_chain(cert,key)
+class Catalog(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            import uuid,base64
+            self.request.settimeout(8)
+            with catalog_tls.wrap_socket(self.request,server_side=True) as conn:
+                data=bytearray()
+                while not data.endswith(b"\r\n\r\n") and len(data)<16384:
+                    data.extend(exactly(conn,1))
+                lines=bytes(data).split(b"\r\n")
+                method,path,_=lines[0].decode("ascii").split(" ")
+                if method!="GET":return
+                prefix,nonce,kind=path.strip("/").split("/")
+                if prefix!="nested-auto" or str(uuid.UUID(nonce))!=nonce or kind not in {"root","plain","encoded"}:return
+                if path!=f"/nested-auto/{nonce}/{kind}":return
+                names={line.split(b":",1)[0].strip().lower() for line in lines[1:] if b":" in line}
+                identifying=bool(names.intersection({b"x-hwid",b"x-device-os",b"x-device-model",b"x-ver-os",b"x-client",b"authorization",b"cookie"}))
+                if kind=="root":
+                    body=(f"proxy-providers:\n  z_bad:\n    type: http\n    url: /nested-auto/{nonce}/plain\n"
+                          f"  a_good:\n    type: http\n    url: /nested-auto/{nonce}/encoded\n"
+                          "proxy-groups:\n- {name: AUTO Nested Games, type: fallback, use: [z_bad, a_good]}\n").encode()
+                    ct="application/x-yaml"
+                elif kind=="plain":
+                    body=b"socks5://10.0.2.2:38082#Nested%20Rejected\n"
+                    ct="text/plain"
+                else:
+                    body=base64.urlsafe_b64encode(b"socks5://10.0.2.2:38081#Nested%20Working\n").rstrip(b"=")
+                    ct="text/plain"
+                record(event="nested_auto_catalog",nonce=nonce,kind=kind,identifying=identifying)
+                conn.sendall((f"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()+body)
+        except (OSError, EOFError, ValueError, UnicodeError):
+            pass
+
+for port, handler in [(38094, Catalog), (38053, DNS), (38092, TLS), (38081, SOCKS), (38082, SOCKS), (38083, SOCKS)]:
     server = Server(("127.0.0.1", port), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 print("READY", flush=True)

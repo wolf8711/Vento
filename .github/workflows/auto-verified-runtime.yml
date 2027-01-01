@@ -78,7 +78,7 @@ jobs:
           export ANDROID_SERIAL=emulator-5580
           emulator -avd provider-runtime -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$fix/emulator.log" 2>&1 &
           ep=$!
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.vento.invalid' -addext 'subjectAltName=DNS:fixture.vento.invalid' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture.vento.invalid' -addext 'subjectAltName=DNS:fixture.vento.invalid,IP:1.1.1.1' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
           CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
           python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
           hp=$!
@@ -90,9 +90,18 @@ jobs:
             if [[ "${stage_created:-false}" == true ]]; then timeout 10 adb shell "rm -rf '$stage'" || true; fi
             timeout 10 adb emu kill || true
             kill "$ep" "$hp" 2>/dev/null || true
+            # Keep the deny guards until the disposable emulator has stopped.
+            sudo iptables -t nat -D OUTPUT -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-fixture -j DNAT --to-destination 127.0.0.1:38094 2>/dev/null || true
+            sudo iptables -D OUTPUT -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-deny -j REJECT 2>/dev/null || true
+            sudo iptables -D FORWARD -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-deny -j REJECT 2>/dev/null || true
             rm -f "$fix/key.pem"
           }
           trap cleanup EXIT
+          # Actual source loader sees a public-shaped HTTPS literal, but all
+          # fixture traffic is restricted to this local listener and exact port.
+          sudo iptables -I OUTPUT 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-deny -j REJECT
+          sudo iptables -I FORWARD 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-deny -j REJECT
+          sudo iptables -t nat -I OUTPUT 1 -d 1.1.1.1/32 -p tcp --dport 38094 -m comment --comment vento-nested-auto-fixture -j DNAT --to-destination 127.0.0.1:38094
           timeout 240 adb wait-for-device
           for i in {1..100}; do
             kill -0 "$ep" "$hp"
@@ -216,10 +225,14 @@ jobs:
           adb shell appops set com.vento.vpn ACTIVATE_VPN allow
           if (( FIXTURE_API >= 33 )); then adb shell pm grant com.vento.vpn android.permission.POST_NOTIFICATIONS; fi
           adb logcat -c
-          timeout 360 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          timeout 480 adb shell am instrument -w -r -e class com.vento.vpn.platform.AutoVerifiedRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s AutoVerifiedFixture:I > "$fix/fixture-log.txt"
           grep -Fx 'OK (1 test)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
+          sudo iptables -t nat -L OUTPUT -v -x -n | grep -F 'vento-nested-auto-fixture' | tee "$fix/nested-auto-nat.txt"
+          { sudo iptables -L OUTPUT -v -x -n; sudo iptables -L FORWARD -v -x -n; } | grep -F 'vento-nested-auto-deny' | tee "$fix/nested-auto-deny.txt"
+          test "$(awk '{print $1}' "$fix/nested-auto-nat.txt")" = 3
+          test "$(awk '{if($1!=0)bad++; n++} END {print n, bad+0}' "$fix/nested-auto-deny.txt")" = '2 0'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
