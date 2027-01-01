@@ -44,6 +44,8 @@ internal object VentoProbeSession : CommandServerHandler {
         val server: CommandServer,
         val client: CommandClient,
         val context: Context,
+        val monitorOwner: Any,
+        val monitorLive: AtomicBoolean,
         val methodProbes: List<MethodProbe> = emptyList()
     ) {
         val cancelled = AtomicBoolean(false)
@@ -125,8 +127,10 @@ internal object VentoProbeSession : CommandServerHandler {
         }
         var server: CommandServer? = null
         var client: CommandClient? = null
+        val monitorOwner = Any()
+        val monitorLive = AtomicBoolean(true)
         try {
-            val platform = createPlatform(app)
+            val platform = createPlatform(app, monitorOwner, monitorLive)
             val commandServer = CommandServer(this, platform)
             server = commandServer
             commandServer.start()
@@ -135,14 +139,15 @@ internal object VentoProbeSession : CommandServerHandler {
             client = commandClient
             commandClient.connect()
             val id = ids.incrementAndGet()
-            active.set(Active(id, commandServer, commandClient, app, probes))
+            active.set(Active(id, commandServer, commandClient, app, monitorOwner, monitorLive, probes))
             Log.i(TAG, "headless probe session started id=$id inlets=${probes.size}")
             return id
         } catch (error: Throwable) {
+            monitorLive.set(false)
             probes.forEach { it.close() }
             runCatching { client?.disconnect() }
-            if (server != null) closeServer(server, app)
-            else AndroidDefaultNetworkMonitor.stop(app)
+            if (server != null) closeServer(server, app, monitorOwner)
+            else AndroidDefaultNetworkMonitor.stop(app, monitorOwner)
             throw error
         }
     }
@@ -330,8 +335,9 @@ internal object VentoProbeSession : CommandServerHandler {
         val session = active.getAndSet(null)
         session?.let {
             it.cancelled.set(true)
+            it.monitorLive.set(false)
             it.disconnect()
-            closeServer(it.server, it.context)
+            closeServer(it.server, it.context, it.monitorOwner)
         }
     }
 
@@ -341,7 +347,7 @@ internal object VentoProbeSession : CommandServerHandler {
         closing = null
     }
 
-    private fun closeServer(server: CommandServer, context: Context) {
+    private fun closeServer(server: CommandServer, context: Context, monitorOwner: Any) {
         awaitClosingLocked()
         val done = CountDownLatch(1)
         closing = done
@@ -349,7 +355,7 @@ internal object VentoProbeSession : CommandServerHandler {
             try {
                 runCatching { server.close() }
                 runCatching { server.closeService() }
-                runCatching { AndroidDefaultNetworkMonitor.stop(context) }
+                runCatching { AndroidDefaultNetworkMonitor.stop(context, monitorOwner) }
             } finally { done.countDown() }
         }, "Vento-probe-close").apply { isDaemon = true }.start()
         awaitClosingLocked()
@@ -364,7 +370,7 @@ internal object VentoProbeSession : CommandServerHandler {
         return vpnBlocksHeadlessProbe(status, desired, VentoVpnService.serviceLive)
     }
 
-    private fun createPlatform(context: Context): PlatformInterface =
+    private fun createPlatform(context: Context, monitorOwner: Any, monitorLive: AtomicBoolean): PlatformInterface =
         Proxy.newProxyInstance(PlatformInterface::class.java.classLoader,
             arrayOf(PlatformInterface::class.java)) { _, method, args ->
             when (method.name) {
@@ -373,11 +379,11 @@ internal object VentoProbeSession : CommandServerHandler {
                 "autoDetectInterfaceControl" -> null
                 "startDefaultInterfaceMonitor" -> {
                     val listener = args?.getOrNull(0) as? InterfaceUpdateListener
-                    if (listener != null) AndroidDefaultNetworkMonitor.start(context, listener)
+                    if (listener != null) AndroidDefaultNetworkMonitor.start(context, monitorOwner, listener, { monitorLive.get() })
                     null
                 }
                 "closeDefaultInterfaceMonitor" -> {
-                    AndroidDefaultNetworkMonitor.stop(context)
+                    AndroidDefaultNetworkMonitor.stop(context, monitorOwner)
                     null
                 }
                 "findConnectionOwner" -> ConnectionOwner().apply { userId = Process.INVALID_UID }
