@@ -1,0 +1,48 @@
+name: Isolated Windows DNS query cancellation
+on:
+  push:
+    branches: [qa/windows-dns-cancel]
+    paths:
+      - '.github/fixtures/windows-dns-cancel/**'
+      - '.github/workflows/windows-dns-cancel.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-dns:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - name: Real constrained Windows DNS query and callback retirement
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $out = Join-Path $env:RUNNER_TEMP 'dns-cancel-results'
+          New-Item $out -ItemType Directory -Force | Out-Null
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $source = Join-Path $env:GITHUB_WORKSPACE '.github/fixtures/windows-dns-cancel/fixture.cpp'
+          $exe = Join-Path $out 'dns-cancel-fixture.exe'
+          Push-Location $out
+          try {
+            & cl.exe /nologo /EHsc /std:c++17 /W4 /D_WIN32_WINNT=0x0A00 $source "/Fe:$exe" 2>&1 | Tee-Object (Join-Path $out 'build.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+            & $exe 2>&1 | Tee-Object (Join-Path $out 'results.txt')
+            if ($LASTEXITCODE -ne 0) { throw "fixture failed rc=$LASTEXITCODE" }
+            $log = Get-Content (Join-Path $out 'results.txt') -Raw
+            if ($log -notmatch 'WINDOWS_DNS_QUERY_EXACT_PASS queries=1 exact_a=1' -or
+                $log -notmatch 'WINDOWS_DNS_CANCEL_PASS held=1 callback=1 .*late_answer_rejected=1 unexpected=0' -or
+                $log -notmatch 'WINDOWS_DNS_SCOPED_FIXTURE_PASS exact=1 cancelled=1 late=1 observed_local_queries=2 settings_changed=0') { throw 'native exact evidence missing' }
+          } finally {
+            Pop-Location
+            Remove-Item $exe,(Join-Path $out 'fixture.obj') -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-dns-cancel-fixture
+          path: ${{ runner.temp }}/dns-cancel-results/
