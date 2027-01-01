@@ -1343,14 +1343,27 @@ public final class TestActivity extends Activity {
         final TestAppRouting.Policy initial;
         try{initial=TestAppRouting.read(this);}
         catch(RuntimeException e){
-            new AlertDialog.Builder(this).setTitle("Маршрутизация приложений")
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Маршрутизация приложений")
                 .setMessage("Сохранённый список повреждён. Сбросить его только по вашему выбору?")
-                .setNegativeButton("Отмена",null).setPositiveButton("Все приложения",(d,w)->{
-                    try{TestAppRouting.read(this);Toast.makeText(this,"Список уже изменён. Откройте настройки заново.",Toast.LENGTH_SHORT).show();return;}
-                    catch(RuntimeException ignored){}
-                    if(TestAppRouting.save(this,TestAppRouting.Policy.all()))owner.setText("Приложения · Все приложения");
-                    else Toast.makeText(this,"Не удалось сохранить",Toast.LENGTH_SHORT).show();
-                }).show();return;
+                .setNegativeButton("Отмена",null).setPositiveButton("Все приложения",null).create();
+            appRoutingDialog=dialog;
+            dialog.setOnDismissListener(d->{if(appRoutingDialog==dialog)appRoutingDialog=null;});
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                try{
+                    TestAppRouting.ResetResult result=TestAppRouting.resetInvalid(this);
+                    if(result==TestAppRouting.ResetResult.RESET){
+                        owner.setText("Приложения · Все приложения");dialog.dismiss();
+                    }else if(result==TestAppRouting.ResetResult.VALID_POLICY){
+                        owner.setText("Приложения · "+appRoutingTitle(TestAppRouting.read(this)));
+                        Toast.makeText(this,"Список уже изменён. Откройте настройки заново.",Toast.LENGTH_SHORT).show();
+                        dialog.dismiss();
+                    }else Toast.makeText(this,"Не удалось сохранить",Toast.LENGTH_SHORT).show();
+                }catch(RuntimeException failure){
+                    Toast.makeText(this,"Не удалось сохранить",Toast.LENGTH_SHORT).show();
+                }
+            });
+            return;
         }
         owner.setEnabled(false);
         worker.execute(()->{
@@ -1407,16 +1420,13 @@ public final class TestActivity extends Activity {
                 dialog.show();
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                     try{
-                        TestAppRouting.Policy current=TestAppRouting.read(this);
-                        if(current.mode!=initial.mode||!current.packages.equals(initial.packages))
-                            throw new IllegalStateException("Список уже изменён");
                         TestAppRouting.Mode chosen=TestAppRouting.Mode.values()[mode.getSelectedItemPosition()];
                         java.util.TreeSet<String> selected=new java.util.TreeSet<>();
                         if(chosen!=TestAppRouting.Mode.ALL)for(int i=0;i<names.size();i++)
                             if(list.isItemChecked(i))selected.add(names.get(i));
                         TestAppRouting.Policy next=new TestAppRouting.Policy(chosen,selected);
                         next.resolve(this);
-                        if(!TestAppRouting.save(this,next))throw new IllegalStateException("Ошибка сохранения");
+                        if(!TestAppRouting.replaceIfCurrent(this,initial,next))throw new IllegalStateException("Список уже изменён или не сохранён");
                         owner.setText("Приложения · "+appRoutingTitle(next));dialog.dismiss();
                     }catch(android.content.pm.PackageManager.NameNotFoundException|RuntimeException e){
                         Toast.makeText(this,"Не удалось сохранить: проверьте список приложений (приложения с общим UID и недоступные записи нельзя выбирать).",Toast.LENGTH_LONG).show();

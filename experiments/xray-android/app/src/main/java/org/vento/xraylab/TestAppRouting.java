@@ -75,7 +75,7 @@ final class TestAppRouting {
         }
     }
     private static SharedPreferences prefs(Context context){return context.getSharedPreferences("network-options",Context.MODE_PRIVATE);}
-    static Policy read(Context context){
+    static synchronized Policy read(Context context){
         Map<String,?> snapshot=prefs(context).getAll();
         Object mode=snapshot.get("app-route-mode"),names=snapshot.get("app-route-packages");
         if(mode==null&&names==null)return Policy.all();
@@ -88,9 +88,22 @@ final class TestAppRouting {
         return new Policy(Mode.valueOf((String)mode),decoded);
     }
     // Explicit editor/fixture writes only. A failed store never silently falls back.
-    static boolean save(Context context,Policy policy){
+    static synchronized boolean save(Context context,Policy policy){
         return prefs(context).edit().putString("app-route-mode",policy.mode.name())
             .putStringSet("app-route-packages",new HashSet<>(policy.packages)).commit();
+    }
+    // Compare and commit under the same store lock; no stale editor can
+    // overwrite a policy that another legitimate writer just restored.
+    static synchronized boolean replaceIfCurrent(Context context,Policy expected,Policy next){
+        Policy current=read(context);
+        if(current.mode!=expected.mode||!current.packages.equals(expected.packages))return false;
+        return save(context,next);
+    }
+    enum ResetResult { RESET, VALID_POLICY, WRITE_FAILED }
+    static synchronized ResetResult resetInvalid(Context context){
+        try{read(context);return ResetResult.VALID_POLICY;}
+        catch(IllegalArgumentException invalid){}
+        return save(context,Policy.all())?ResetResult.RESET:ResetResult.WRITE_FAILED;
     }
     private TestAppRouting(){}
 }

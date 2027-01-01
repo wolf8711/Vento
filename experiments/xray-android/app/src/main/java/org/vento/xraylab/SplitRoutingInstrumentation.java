@@ -137,6 +137,76 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
         if(save)require(read.mode==mode&&read.packages.equals(name==null?Collections.emptySet():Collections.singleton(name)),"UI policy retention mismatch");
         else require(read.mode==before.mode&&read.packages.equals(before.packages),"Cancelled editor changed policy");
     }
+    private android.app.AlertDialog openRoutingDialog()throws Exception{
+        runOnMainSync(()->{
+            android.view.View v=ui.findViewById(TestActivity.NETWORK_SETTINGS_ID);
+            require(v!=null&&v.performClick(),"Network settings not accessible");
+        });
+        waitForIdleSync();
+        runOnMainSync(()->{
+            android.app.AlertDialog settings=ui.networkSettingsForFixture();
+            require(settings!=null&&settings.findViewById(TestActivity.APP_ROUTING_ID).performClick(),"Routing editor not accessible");
+        });
+        java.util.concurrent.atomic.AtomicReference<android.app.AlertDialog> ref=new java.util.concurrent.atomic.AtomicReference<>();
+        waitFor(()->{
+            runOnMainSync(()->ref.set(ui.appRoutingForFixture()));
+            return ref.get()!=null;
+        },"Recovery editor did not open");
+        return ref.get();
+    }
+    private void finishRecoveryDialog(android.app.AlertDialog dialog, int button)throws Exception{
+        runOnMainSync(()->dialog.getButton(button).performClick());
+        java.util.concurrent.atomic.AtomicReference<android.app.AlertDialog> ref=new java.util.concurrent.atomic.AtomicReference<>();
+        waitFor(()->{
+            runOnMainSync(()->ref.set(ui.appRoutingForFixture()));
+            return ref.get()==null;
+        },"Recovery dialog did not close");
+        runOnMainSync(()->ui.networkSettingsForFixture().getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick());
+    }
+    private void corruptRoutingUI()throws Exception{
+        SharedPreferences prefs=context.getSharedPreferences("network-options",Context.MODE_PRIVATE);
+        final String key="fixture-route-unrelated";
+        require(!prefs.contains(key),"Unexpected fixture key");
+        require(prefs.edit().putString("app-route-mode","broken").putStringSet("app-route-packages",Collections.singleton(PEER))
+            .putString(key,"unchanged").commit(),"Corrupt fixture write failed");
+        try{
+            try{TestAppRouting.read(context);throw new AssertionError("Corrupt policy accepted");}
+            catch(IllegalArgumentException expected){}
+            Map<String,?> raw=prefs.getAll();
+            android.app.AlertDialog cancel=openRoutingDialog();
+            require(prefs.getAll().equals(raw),"Opening invalid policy changed settings");
+            finishRecoveryDialog(cancel,android.app.AlertDialog.BUTTON_NEGATIVE);
+            require(prefs.getAll().equals(raw),"Cancel changed invalid policy");
+            // Invalid store must not start a tunnel or authorize own HTTPS.
+            try{
+                startService();
+                waitFor(()->!TestVpnService.hasTunnelingPolicy()&&TestVpnService.status.contains("настройки выбора приложений"),"Corrupt policy not rejected");
+                require(!TestVpnService.active&&!ownVpnDefault(),"Corrupt policy established VPN");
+                require(!TestVpnService.protectedReady(context.getSystemService(ConnectivityManager.class)),"Corrupt policy authorized protected traffic");
+                require(prefs.getAll().equals(raw),"Failed start rewrote invalid policy");
+            }finally{stopService();}
+            android.app.AlertDialog stale=openRoutingDialog();
+            TestAppRouting.Policy restored=new TestAppRouting.Policy(TestAppRouting.Mode.EXCLUDE,Collections.singleton(PEER));
+            require(TestAppRouting.save(context,restored),"Restore valid policy");
+            Map<String,?> valid=prefs.getAll();
+            finishRecoveryDialog(stale,android.app.AlertDialog.BUTTON_POSITIVE);
+            require(prefs.getAll().equals(valid),"Stale reset overwrote restored policy");
+            require(!TestAppRouting.replaceIfCurrent(context,TestAppRouting.Policy.all(),TestAppRouting.Policy.all()),"Stale normal write accepted");
+            require(prefs.getAll().equals(valid),"Stale normal write modified store");
+            // A wrong preference type must take the same explicit reset path.
+            require(prefs.edit().putInt("app-route-mode",7).commit(),"Wrong type fixture write failed");
+            android.app.AlertDialog reset=openRoutingDialog();
+            finishRecoveryDialog(reset,android.app.AlertDialog.BUTTON_POSITIVE);
+            TestAppRouting.Policy read=TestAppRouting.read(context);
+            require(read.mode==TestAppRouting.Mode.ALL&&read.packages.isEmpty(),"Explicit reset not saved");
+            require("unchanged".equals(prefs.getString(key,null)),"Unrelated setting removed");
+            require(!TestVpnService.active&&!ownVpnDefault(),"Reset started VPN");
+            report.append("XRAY_ROUTING_CORRUPT_UI_PASS cancel=1 service_rejected=1 stale_reset=1 stale_save=1 reset=1 unrelated=1 vpn_started=0\n");
+        }finally{
+            require(prefs.edit().remove(key).commit(),"Fixture key cleanup failed");
+            require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Fixture route restore failed");
+        }
+    }
     private void scenario(String phase,TestAppRouting.Mode mode,String name,boolean own,boolean peer,boolean editWhileActive)throws Exception{
         TestAppRouting.Policy selected=new TestAppRouting.Policy(mode,name==null?Collections.emptySet():Collections.singleton(name));
         editThroughUI(mode,name,true);
@@ -198,6 +268,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 }finally{stopService();}
                 payloads("after-reject",false,false);
                 require(TestAppRouting.save(context,TestAppRouting.Policy.all()),"Restore fixture policy");
+                corruptRoutingUI();
                 report.append("XRAY_SPLIT_ROUTING_PASS all=1 include=2 exclude=2 live_edit=1 missing_rejected=1 no_false_https=2\n");
                 report.append("XRAY_APP_ROUTING_UI_PASS saved=6 canceled=1 live_restart=0\n");
             }finally{context.unregisterReceiver(receiver);}
