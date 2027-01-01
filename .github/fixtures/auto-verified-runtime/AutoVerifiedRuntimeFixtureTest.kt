@@ -239,6 +239,25 @@ class AutoVerifiedRuntimeFixtureTest {
                     stop()
                 }
             }
+            // The previous scenario deliberately removed/recreated Wi-Fi.
+            // Isolate the next rollback from that external network change:
+            // require an unchanged real physical Wi-Fi handle and Android's
+            // physical default after VPN teardown for an entire observation window.
+            var stableWifi: android.net.Network? = null
+            var stableSince = 0L
+            await("Stable physical Wi-Fi after deliberate replacement", 60000) {
+                val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+                val eligible = fullyStopped() && current != null && cm.activeNetwork == current &&
+                    AndroidDefaultNetworkMonitor.autoUpstream(app, current) == AutoUpstream.WIFI &&
+                    (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
+                val now = SystemClock.elapsedRealtime()
+                if (!eligible || stableWifi != current) {
+                    stableWifi = if (eligible) current else null
+                    stableSince = now
+                }
+                eligible && now - stableSince >= 2500L
+            }
+            Log.i("AutoVerifiedFixture", "PHYSICAL_WIFI_STABLE_AFTER_REPLACEMENT")
             // True verified-to-verified rollback through an exact logical provider
             // group, not a TUN_READY-only restoration. This emulator deliberately
             // opts out of Android-lockdown-required switching; no real user

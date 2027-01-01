@@ -215,9 +215,7 @@ class AutoConnectCoordinator private constructor(
                 // All pre-scan evidence and the eventual winner belong to the
                 // exact physical network captured for this run.
                 fun sameUpstream(): Boolean {
-                    val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                    return current == scanNetwork &&
-                        AndroidDefaultNetworkMonitor.autoUpstream(context, current) == upstream
+                    return matchesAutoPhysicalNetwork(scanNetwork, upstream, "scan_or_publication")
                 }
 
                 val networkLabel = when (upstream) {
@@ -636,6 +634,27 @@ class AutoConnectCoordinator private constructor(
         return reachable
     }
 
+    // Distinguish an actual upstream replacement from a transient visibility
+    // gap during VPN handover. This is diagnostic only: a mismatch still
+    // retires the attempt immediately, even when the network is restored later.
+    private fun matchesAutoPhysicalNetwork(
+        expected: android.net.Network?, expectedUpstream: AutoUpstream, stage: String
+    ): Boolean {
+        val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
+        val currentUpstream = AndroidDefaultNetworkMonitor.autoUpstream(context, current)
+        val matches = (expected == null || current == expected) && currentUpstream == expectedUpstream
+        if (!matches) {
+            // Avoid recording IPs, Wi-Fi names, subscriber IDs or source details.
+            val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+            val active = runCatching { cm.activeNetwork }.getOrNull()
+            val monitored = AndroidDefaultNetworkMonitor.defaultNetwork
+            fun id(network: android.net.Network?) = network?.networkHandle?.toString() ?: "none"
+            log("AUTO_PHYSICAL_MISMATCH stage=$stage expected=${id(expected)}/$expectedUpstream " +
+                "observed=${id(current)}/$currentUpstream active=${id(active)} monitor=${id(monitored)}")
+        }
+        return matches
+    }
+
     private fun awaitAttempt(timeoutMillis: Long, statusUpdatedAtBeforeStart: Long, expectedIdentity: String?,
                              expectedUpstream: AutoUpstream? = null, allowUnverified: Boolean = false, expectedSourceKey: String,
                              expectedPhysical: android.net.Network? = null,
@@ -646,9 +665,7 @@ class AutoConnectCoordinator private constructor(
             if (isCancelled()) return VentoVpnService.STATUS_FAILED
             val now = SystemClock.elapsedRealtime()
             if (expectedUpstream != null && now >= nextNetworkCheck) {
-                val current = AndroidDefaultNetworkMonitor.findPhysicalNetwork(context)
-                if ((expectedPhysical != null && current != expectedPhysical) ||
-                    AndroidDefaultNetworkMonitor.autoUpstream(context, current) != expectedUpstream) return NETWORK_CHANGED_STATUS
+                if (!matchesAutoPhysicalNetwork(expectedPhysical, expectedUpstream, "attempt")) return NETWORK_CHANGED_STATUS
                 nextNetworkCheck = now + 1000L
             }
             // SharedPreferences applies a whole editor atomically; use one snapshot
