@@ -42,16 +42,40 @@ class AppRoutingStore(context: Context) {
         load().requireValid()
     }
 
-    fun save(settings: AppRoutingSettings) = synchronized(writeLock) {
+    private fun editor(settings: AppRoutingSettings): android.content.SharedPreferences.Editor {
         settings.requireValid()
+        require(settings.packages.all { it.isNotBlank() && it == it.trim() })
         val directCidrs = CidrRouting.parseLines(settings.directCidrs.joinToString("\n"))
         val proxyCidrs = CidrRouting.parseLines(settings.proxyCidrs.joinToString("\n"))
-        prefs.edit()
+        return prefs.edit()
             .putString(KEY_MODE, settings.mode.name)
             .putStringSet(KEY_PACKAGES, settings.packages.toSet())
             .putString(KEY_DIRECT_CIDRS, directCidrs.joinToString("\n"))
             .putString(KEY_PROXY_CIDRS, proxyCidrs.joinToString("\n"))
-            .apply()
+    }
+
+    fun save(settings: AppRoutingSettings) = synchronized(writeLock) {
+        editor(settings).apply()
+    }
+
+    /** Save one complete user-confirmed draft. A stale UI cannot replace restored
+     * settings or a new invalid snapshot. Call on an IO dispatcher. */
+    fun replaceIfCurrent(expected: AppRoutingSettings, next: AppRoutingSettings): Boolean = synchronized(writeLock) {
+        expected.requireValid()
+        next.requireValid()
+        require(next.mode != AppRoutingMode.INCLUDE || next.packages.isNotEmpty())
+        val current = load()
+        if (current != expected) return@synchronized false
+        if (next == current) return@synchronized true
+        val update = editor(next)
+        if (!update.commit()) {
+            // SharedPreferences may already have updated its in-memory map.
+            // Best-effort restore the previous policy in the same process;
+            // the caller must not report a successful durable save.
+            editor(current).commit()
+            error("Не удалось сохранить правила маршрутизации")
+        }
+        true
     }
 
     companion object {

@@ -283,10 +283,11 @@ jobs:
           grep -Fx 'OK (5 tests)' "$fix/instrument.txt"
           python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
           adb logcat -c
-          timeout 150 adb shell am instrument -w -r -e class com.vento.vpn.platform.AppRoutingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/routing-ui-instrument.txt"
+          timeout 210 adb shell am instrument -w -r -e class com.vento.vpn.platform.AppRoutingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/routing-ui-instrument.txt"
           adb logcat -d -s AppRoutingUiFixture:I > "$fix/routing-ui-log.txt"
           grep -Fx 'OK (1 test)' "$fix/routing-ui-instrument.txt"
           grep -F 'ROUTING_CORRUPT_UI_PASS cancel=1 persisted=1 reset=1 restored=1 unrelated=1 vpn_started=0' "$fix/routing-ui-log.txt"
+          grep -F 'ROUTING_DRAFT_UI_PASS edit_deferred=1 saved=1 stale_ui=1 stale_store=1 cancel=1 empty_include=1 unrelated=1 vpn_started=0' "$fix/routing-ui-log.txt"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

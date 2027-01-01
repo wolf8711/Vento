@@ -58,7 +58,7 @@ class AppRoutingUiFixtureTest {
         assertTrue("Missing visible text: $text", found)
     }
 
-    private fun enterRouting() {
+    private fun enterRouting(expectedText: String = "Правила требуют проверки") {
         val target = "Маршрутизация приложений"
         val w = device.displayWidth
         val h = device.displayHeight
@@ -87,9 +87,9 @@ class AppRoutingUiFixtureTest {
                 val clicked = action.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 Log.i("AppRoutingUiFixture", "ROUTING_ACCESSIBILITY_ACTION result=$clicked step=$step")
                 if (!clicked) continue
-                if (device.wait(Until.hasObject(By.textContains("Правила требуют проверки")), 7500L)) return
+                if (device.wait(Until.hasObject(By.textContains(expectedText)), 7500L)) return
                 dumpUi("routing-action-no-warning")
-                fail("Routing accessibility action succeeded but invalid-setting warning did not appear")
+                fail("Routing accessibility action succeeded but expected screen did not appear")
             }
             val forward = step < 30
             val upper = h * 32 / 100
@@ -99,6 +99,35 @@ class AppRoutingUiFixtureTest {
         }
         dumpUi("routing-unreachable")
         fail("Routing row not reachable in actual Settings")
+    }
+
+    private fun routingControl(label: String, click: Boolean = true): Boolean {
+        val w = device.displayWidth
+        val h = device.displayHeight
+        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (node.text?.toString() == label && node.isVisibleToUser) {
+                var action: AccessibilityNodeInfo? = node
+                while (action != null && action.isEnabled && !action.isClickable && action.parent != null) action = action.parent
+                return action
+            }
+            for (index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
+            return null
+        }
+        repeat(24) { step ->
+            device.waitForIdle(1000L)
+            val actual = find(instrumentation.uiAutomation.rootInActiveWindow)
+            if (actual != null) {
+                if (!click) return actual.isEnabled
+                if (actual.isEnabled && actual.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            }
+            val forward = step < 12
+            device.swipe(w / 2, if (forward) h * 70 / 100 else h * 30 / 100,
+                w / 2, if (forward) h * 30 / 100 else h * 70 / 100, 100)
+            SystemClock.sleep(300L)
+        }
+        dumpUi("missing-routing-control")
+        throw AssertionError("Routing control unavailable: $label")
     }
 
     @Test fun corruptRulesCancelResetAndPreserveRestoredPolicy() {
@@ -165,6 +194,40 @@ class AppRoutingUiFixtureTest {
             assertEquals(before, prefs.all)
             assertTrue(noVpn())
             Log.i("AppRoutingUiFixture", "ROUTING_CORRUPT_UI_PASS cancel=1 persisted=1 reset=1 restored=1 unrelated=1 vpn_started=0")
+
+            // Normal edits are one complete draft: no automatic mutation of the
+            // persisted policy, no partial invalid INCLUDE, and no stale restore.
+            routingControl("Все")
+            assertEquals(restored, store.load())
+            routingControl("Сохранить правила")
+            assertTrue(device.wait(Until.hasObject(By.textContains("Сохранено.")), 7500L))
+            val saved = restored.copy(mode = AppRoutingMode.ALL)
+            assertEquals(saved, store.load())
+            routingControl("Чёрный список")
+            assertEquals(saved, store.load())
+            val newer = restored.copy(mode = AppRoutingMode.INCLUDE)
+            store.save(newer)
+            val newerRaw = prefs.all.toMap()
+            routingControl("Сохранить правила")
+            assertTrue(device.wait(Until.hasObject(By.textContains("Правила изменились.")), 7500L))
+            assertEquals(newerRaw, prefs.all)
+            assertEquals(newer, store.load())
+            routingControl("Все")
+            routingControl("Отмена")
+            assertEquals(newer, store.load())
+            assertFalse(store.replaceIfCurrent(saved, restored))
+            assertEquals(newer, store.load())
+            store.save(AppRoutingSettings())
+            device.pressBack()
+            enterRouting(normal)
+            routingControl("Белый список")
+            assertFalse(routingControl("Сохранить правила", click = false))
+            assertEquals(AppRoutingSettings(), store.load())
+            routingControl("Отмена")
+            assertEquals(AppRoutingSettings(), store.load())
+            assertEquals("untouched", prefs.getString(key, null))
+            assertTrue(noVpn())
+            Log.i("AppRoutingUiFixture", "ROUTING_DRAFT_UI_PASS edit_deferred=1 saved=1 stale_ui=1 stale_store=1 cancel=1 empty_include=1 unrelated=1 vpn_started=0")
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
             val editor = prefs.edit().clear()

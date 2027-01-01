@@ -3578,9 +3578,11 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
         appsLoading = false
     }
     var settings by remember { mutableStateOf(AppRoutingSettings()) }
+    var savedSettings by remember { mutableStateOf(AppRoutingSettings()) }
     var initialized by remember { mutableStateOf(false) }
     LaunchedEffect(store) {
         settings = withContext(Dispatchers.IO) { store.load() }
+        savedSettings = settings
         initialized = true
     }
     if (!initialized) {
@@ -3604,7 +3606,7 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                             resetting = true
                             resetScope.launch {
                                 val result = withContext(Dispatchers.IO) { runCatching { store.resetInvalid() } }
-                                result.onSuccess { settings = it }
+                                result.onSuccess { settings = it; savedSettings = it }
                                 resetError = result.isFailure
                                 resetting = false
                             }
@@ -3618,13 +3620,22 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
         }
         return
     }
-    var message by remember { mutableStateOf("Изменения сохраняются и применяются при следующем запуске VPN.") }
+    var message by remember { mutableStateOf("Правила применяются при следующем подключении VPN.") }
+    val writeScope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var saveFailed by remember { mutableStateOf(false) }
     var appSearch by remember { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var proxyCidrText by remember { mutableStateOf(settings.proxyCidrs.joinToString("\n")) }
     var directCidrText by remember { mutableStateOf(settings.directCidrs.joinToString("\n")) }
-    val proxyError = remember(proxyCidrText) { runCatching { CidrRouting.parseLines(proxyCidrText) }.exceptionOrNull()?.message }
-    val directError = remember(directCidrText) { runCatching { CidrRouting.parseLines(directCidrText) }.exceptionOrNull()?.message }
+    val proxyParsed = remember(proxyCidrText) { runCatching { CidrRouting.parseLines(proxyCidrText) } }
+    val directParsed = remember(directCidrText) { runCatching { CidrRouting.parseLines(directCidrText) } }
+    val proxyError = proxyParsed.exceptionOrNull()?.message
+    val directError = directParsed.exceptionOrNull()?.message
+    val draft = if (proxyParsed.isSuccess && directParsed.isSuccess)
+        settings.copy(proxyCidrs = proxyParsed.getOrThrow(), directCidrs = directParsed.getOrThrow()) else null
+    val dirty = draft != savedSettings
+    val complete = draft != null && (draft.mode != AppRoutingMode.INCLUDE || draft.packages.isNotEmpty())
     val unlistedPackages = remember(apps, appsLoading, settings.packages) {
         if (appsLoading) emptySet() else settings.packages - apps.map { it.packageName }.toSet()
     }
@@ -3644,10 +3655,46 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
         }
     }
 
-    fun save(next: AppRoutingSettings) {
-        settings = next
-        store.save(next)
-        message = "Сохранено. Переподключите VPN, чтобы применить новые правила."
+    fun edit(next: AppRoutingSettings) {
+        if (!saving) { settings = next; saveFailed = false }
+    }
+
+    fun replaceDraft(current: AppRoutingSettings) {
+        settings = current
+        savedSettings = current
+        proxyCidrText = current.proxyCidrs.joinToString("\n")
+        directCidrText = current.directCidrs.joinToString("\n")
+    }
+
+    fun saveDraft() {
+        val next = draft ?: return
+        if (saving || !complete || !dirty) return
+        val expected = savedSettings
+        saving = true
+        saveFailed = false
+        writeScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val (result, current) = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                val outcome = runCatching { store.replaceIfCurrent(expected, next) }
+                outcome to store.load()
+            }
+            when (result.getOrNull()) {
+                true -> {
+                    replaceDraft(current)
+                    message = if (current == next) "Сохранено. Переподключите VPN, чтобы применить правила."
+                        else "Правила изменились. Загружены текущие настройки."
+                }
+                false -> {
+                    replaceDraft(current)
+                    message = "Правила изменились. Загружены текущие настройки."
+                }
+                null -> {
+                    if (current != expected) replaceDraft(current)
+                    saveFailed = true
+                    message = "Не удалось сохранить правила. Повторите попытку."
+                }
+            }
+            saving = false
+        }
     }
 
     fun updateVisibleApps(select: Boolean) {
@@ -3655,7 +3702,7 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
         filteredApps.forEach { app ->
             if (select) nextPackages.add(app.packageName) else nextPackages.remove(app.packageName)
         }
-        save(settings.copy(packages = nextPackages))
+        edit(settings.copy(packages = nextPackages))
     }
 
     ScreenColumn(modifier.verticalScroll(rememberScrollState())) {
@@ -3665,17 +3712,20 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
                     selected = settings.mode == AppRoutingMode.ALL,
-                    onClick = { save(settings.copy(mode = AppRoutingMode.ALL)) },
+                    onClick = { edit(settings.copy(mode = AppRoutingMode.ALL)) },
+                    enabled = !saving,
                     label = { Text("Все") }
                 )
                 FilterChip(
                     selected = settings.mode == AppRoutingMode.INCLUDE,
-                    onClick = { save(settings.copy(mode = AppRoutingMode.INCLUDE)) },
+                    onClick = { edit(settings.copy(mode = AppRoutingMode.INCLUDE)) },
+                    enabled = !saving,
                     label = { Text("Белый список") }
                 )
                 FilterChip(
                     selected = settings.mode == AppRoutingMode.EXCLUDE,
-                    onClick = { save(settings.copy(mode = AppRoutingMode.EXCLUDE)) },
+                    onClick = { edit(settings.copy(mode = AppRoutingMode.EXCLUDE)) },
+                    enabled = !saving,
                     label = { Text("Чёрный список") }
                 )
             }
@@ -3689,15 +3739,19 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                 style = MaterialTheme.typography.bodySmall
             )
             if (settings.mode == AppRoutingMode.INCLUDE && settings.packages.isEmpty()) {
-                Text("Выберите хотя бы одно приложение. С пустым белым списком VPN не запустится.", color = Color(0xFFFFB68A))
+                Text("Выберите хотя бы одно приложение, чтобы сохранить белый список.", color = Color(0xFFFFB68A))
             }
             if (unlistedPackages.isNotEmpty()) {
                 Text("Нет в списке Android: ${unlistedPackages.size}. Если приложение удалено, снимите выбор ниже или установите его снова.", color = Color(0xFFFFB68A), style = MaterialTheme.typography.bodySmall)
             }
             Text("Выбрано: ${settings.packages.size} · найдено приложений: ${apps.size}", color = Accent, style = MaterialTheme.typography.labelMedium)
-            Text(proxyError ?: directError ?: message, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text(proxyError ?: directError ?: if (saving) "Сохранение…" else if (saveFailed) message else if (dirty) "Есть несохранённые изменения." else message, color = Muted, style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { saveDraft() }, enabled = dirty && complete && !saving) { Text("Сохранить правила") }
+                TextButton(onClick = { replaceDraft(savedSettings); saveFailed = false; message = "Изменения отменены." }, enabled = dirty && !saving) { Text("Отмена") }
+            }
             if (onApplyVpn != null) ApplyVpnSettingsButton(onApplyVpn,
-                enabled = proxyError == null && directError == null && (settings.mode != AppRoutingMode.INCLUDE || settings.packages.isNotEmpty()))
+                enabled = !saving && !dirty && complete)
         }
         PanelCard {
             Text("Маршрутизация по IP / CIDR", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -3705,12 +3759,8 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
             OutlinedTextField(
                 isError = proxyError != null,
                 value = proxyCidrText,
-                onValueChange = { raw ->
-                    proxyCidrText = raw
-                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
-                        save(settings.copy(proxyCidrs = it))
-                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
-                },
+                onValueChange = { raw -> if (!saving) { proxyCidrText = raw; saveFailed = false } },
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 5,
@@ -3720,12 +3770,8 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
             OutlinedTextField(
                 isError = directError != null,
                 value = directCidrText,
-                onValueChange = { raw ->
-                    directCidrText = raw
-                    runCatching { CidrRouting.parseLines(raw) }.onSuccess {
-                        save(settings.copy(directCidrs = it))
-                    }.onFailure { message = it.message ?: "Некорректный CIDR" }
-                },
+                onValueChange = { raw -> if (!saving) { directCidrText = raw; saveFailed = false } },
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
                 maxLines = 5,
@@ -3761,10 +3807,10 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("${filteredApps.size} из ${routingApps.size}", color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = { updateVisibleApps(true) }, enabled = filteredApps.isNotEmpty()) {
+                TextButton(onClick = { updateVisibleApps(true) }, enabled = !saving && filteredApps.isNotEmpty()) {
                     Text("Выбрать всё")
                 }
-                TextButton(onClick = { updateVisibleApps(false) }, enabled = filteredApps.any { it.packageName in settings.packages }) {
+                TextButton(onClick = { updateVisibleApps(false) }, enabled = !saving && filteredApps.any { it.packageName in settings.packages }) {
                     Text("Снять выбор")
                 }
             }
@@ -3780,10 +3826,10 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                     items(filteredApps, key = { it.packageName }) { app ->
                         val checked = app.packageName in settings.packages
                         val togglePackage = {
-                            save(settings.copy(packages = if (checked) settings.packages - app.packageName else settings.packages + app.packageName))
+                            edit(settings.copy(packages = if (checked) settings.packages - app.packageName else settings.packages + app.packageName))
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().clickable(onClick = togglePackage).padding(vertical = 5.dp),
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = !saving, onClick = togglePackage).padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -3791,7 +3837,7 @@ fun RoutingHub(modifier: Modifier, onApplyVpn: (() -> Unit)? = null) {
                                 Text(app.packageName, color = Muted, style = MaterialTheme.typography.labelSmall)
                                 if (app.unavailableInLauncher) Text("Нет в списке Android · снимите отметку для удаления", color = Color(0xFFFFB68A), style = MaterialTheme.typography.labelSmall)
                             }
-                            Checkbox(checked = checked, onCheckedChange = { togglePackage() })
+                            Checkbox(checked = checked, onCheckedChange = { togglePackage() }, enabled = !saving)
                         }
                         Divider(color = Color(0xFF26334A))
                     }
