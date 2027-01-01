@@ -115,10 +115,46 @@ class AutoVerifiedRuntimeFixtureTest {
                 }
                 check(e.putString("runtime_policy_$keyB", """{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""").commit())
             }
-            await("Controlled Wi-Fi before AUTO", 60000) {
-                AndroidDefaultNetworkMonitor.autoUpstream(app, AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)) == AutoUpstream.WIFI &&
-                    (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
+            // Inspect the exact framework handles, not just command exit codes.
+            // API29 previously lost Wi-Fi after an airplane-mode toggle; retain
+            // diagnostics and permit one isolated pre-test radio repair only.
+            fun wifiSnapshot(label: String) {
+                Log.i("AutoVerifiedFixture", "WIFI_PREFLIGHT $label active=${cm.activeNetwork} physical=${AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)} cellular=${hasPhysicalCellular()} all=${cm.allNetworks.joinToString { n -> "$n:${cm.getNetworkCapabilities(n)}" }}")
             }
+            fun stableWifi(timeout: Long): Boolean {
+                val deadline = SystemClock.elapsedRealtime() + timeout
+                var previous: android.net.Network? = null
+                var since = 0L
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val candidate = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+                    val now = SystemClock.elapsedRealtime()
+                    val ready = candidate != null && candidate == cm.activeNetwork &&
+                        AndroidDefaultNetworkMonitor.autoUpstream(app, candidate) == AutoUpstream.WIFI &&
+                        (Build.VERSION.SDK_INT != 29 || !hasPhysicalCellular())
+                    if (ready) {
+                        if (candidate != previous) { previous = candidate; since = now }
+                        else if (now - since >= 2500) return true
+                    } else { previous = null; since = 0L }
+                    SystemClock.sleep(150)
+                }
+                return false
+            }
+            wifiSnapshot("before")
+            var wifiReady = stableWifi(if (Build.VERSION.SDK_INT == 29) 30000 else 60000)
+            if (!wifiReady && Build.VERSION.SDK_INT == 29) {
+                wifiSnapshot("before_repair")
+                assertFalse("No TUN before isolated Wi-Fi retry", hasTun())
+                shell("svc wifi disable")
+                try {
+                    await("Preflight old Wi-Fi disappeared", 20000) {
+                        cm.allNetworks.none { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+                    }
+                } finally { shell("svc wifi enable") }
+                wifiReady = stableWifi(60000)
+            }
+            wifiSnapshot("after")
+            assertTrue("Controlled physical Wi-Fi default before AUTO", wifiReady)
+            Log.i("AutoVerifiedFixture", "PHYSICAL_WIFI_STABLE_BEFORE_AUTO")
             if (Build.VERSION.SDK_INT == 29) Log.i("AutoVerifiedFixture", "API29_CELLULAR_ABSENT_BEFORE_AUTO")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
