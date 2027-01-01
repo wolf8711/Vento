@@ -19,6 +19,7 @@ on:
       - 'app/src/androidTest/java/com/vento/vpn/platform/DirectScanRuntimeFixtureTest.kt'
       - 'app/src/main/java/com/vento/vpn/platform/AndroidAutoScanDns.kt'
       - '.github/fixtures/native-provider-source-runtime/**'
+      - 'app/proguard-runtime-smoke.pro'
       - '.github/workflows/native-provider-source-runtime.yml'
   workflow_dispatch:
 

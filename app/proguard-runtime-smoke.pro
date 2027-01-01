@@ -48,3 +48,12 @@
 -keep enum com.vento.vpn.platform.AutoConnectMode { *; }
 -keep class com.vento.vpn.core.profile.AutoCandidateScope { *; }
 -keep class com.vento.vpn.core.profile.AutoCandidateChoice { *; }
+
+# Direct scan instrumentation invokes the production lane and socket batch across
+# the optimized target APK boundary. Preserve only these CI entry points.
+-keep class com.vento.vpn.platform.DirectScanGateKt { *; }
+-keep class com.vento.vpn.platform.DirectScanGate { *; }
+-keep class com.vento.vpn.platform.DirectScanGate$* { *; }
+-keep class com.vento.vpn.platform.DirectPingBatch { *; }
+-keep class com.vento.vpn.platform.DirectPingBatch$* { *; }
+-keep class com.vento.vpn.platform.DirectPingEndpoint { *; }
