@@ -3938,6 +3938,22 @@ fun SettingsHub(
             }
         }
         item {
+            SettingsGroup(title = "МАРШРУТИЗАЦИЯ") {
+                SettingsActionRow(
+                    icon = Icons.Default.Route,
+                    title = "Маршрутизация приложений",
+                    detail = "Выбор приложений, белый и чёрный списки",
+                    onClick = onOpenRouting,
+                    iconTint = Color(0xFF25B8C9)
+                )
+                Text(
+                    "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        item {
             SettingsGroup(title = "ГЛАВНЫЙ ЭКРАН") {
                 LookPicker("Тема кнопки VPN", powerThemes, appearance.button - 1) {
                     setLook(appearance.copy(button = it + 1))
@@ -4237,22 +4253,6 @@ fun SettingsHub(
                     title = "Профили и подписки",
                     detail = "Импорт, обновление и управление серверами",
                     onClick = onOpenProfiles
-                )
-            }
-        }
-        item {
-            SettingsGroup(title = "МАРШРУТИЗАЦИЯ") {
-                SettingsActionRow(
-                    icon = Icons.Default.Route,
-                    title = "Маршрутизация приложений",
-                    detail = "Выбор приложений, белый и чёрный списки",
-                    onClick = onOpenRouting,
-                    iconTint = Color(0xFF25B8C9)
-                )
-                Text(
-                    "Правила применяются при создании VPN-туннеля. После изменения списка приложений переподключите VPN.",
-                    color = Muted,
-                    style = MaterialTheme.typography.bodySmall
                 )
             }
         }

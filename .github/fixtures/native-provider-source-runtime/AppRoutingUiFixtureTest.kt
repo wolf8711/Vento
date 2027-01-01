@@ -175,6 +175,9 @@ class AppRoutingUiFixtureTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
             click(By.desc("Настройки"))
+            // Routing is a primary VPN control, visible without scrolling past appearance panels.
+            visible("Маршрутизация приложений")
+            Log.i("AppRoutingUiFixture", "ROUTING_SETTINGS_INITIAL_VISIBLE")
             enterRouting()
             visible(warning)
             val bad = prefs.all.toMap()
