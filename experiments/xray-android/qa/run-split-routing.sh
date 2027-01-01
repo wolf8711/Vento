@@ -71,4 +71,5 @@ adb shell wm dismiss-keyguard
 adb logcat -c
 timeout 240 adb shell am instrument -w -r org.vento.xraylab.safety/org.vento.xraylab.SplitRoutingInstrumentation | tee "$OUT/instrumentation.txt"
 grep -Fx APP_FAILURES=0 "$OUT/instrumentation.txt"
+grep -Fx 'XRAY_ICMP_CAPABILITY_PASS ipv4_echo=2 ipv6_parser=1 cancel_before=1 vpn_denied=1 no_tcp_fallback=1' "$OUT/instrumentation.txt"
 python3 experiments/xray-android/qa/verify-split-routing.py "$OUT/instrumentation.txt" "$OUT/peer.jsonl" | tee "$OUT/verification.txt"

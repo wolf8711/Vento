@@ -23,6 +23,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
     private final ConcurrentHashMap<String,ArrayBlockingQueue<Intent>> waiting=new ConcurrentHashMap<>();
     private Context context;
     private TestActivity ui;
+    private Network icmpPhysical;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
             String token=i.getStringExtra("token");
@@ -57,6 +58,48 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
             context.startService(new Intent(context,TestVpnService.class).setAction(TestVpnService.STOP));
         waitFor(()->!TestVpnService.hasTunnelingPolicy()&&!TestVpnService.tileServiceLive(),"Previous native session not released");
         waitFor(()->!ownVpnDefault(),"Own VPN still published");
+    }
+    private void verifyIcmpEchoCapability()throws Exception{
+        ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+        icmpPhysical=TestPing.physical(manager);
+        require(icmpPhysical!=null,"ICMP physical fixture absent");
+        // Test the same packet parser used by the real ping socket; Linux may
+        // change identifier/checksum, not sequence or nonce.
+        for(boolean ipv6:new boolean[]{false,true}){
+            byte[] nonce=new byte[TestIcmpEcho.NONCE_BYTES];
+            new java.security.SecureRandom().nextBytes(nonce);
+            byte[] sent=TestIcmpEcho.request(ipv6,nonce,54321);
+            byte[] echo=sent.clone();
+            echo[0]=(byte)(ipv6?129:0);echo[4]=42;echo[2]=17;
+            require(TestIcmpEcho.exactReply(ipv6,sent,echo,echo.length),"Valid ICMP echo rejected");
+            byte[] wrong=echo.clone();wrong[23]^=1;
+            require(!TestIcmpEcho.exactReply(ipv6,sent,wrong,wrong.length),"Wrong ICMP nonce accepted");
+            wrong=echo.clone();wrong[7]^=1;
+            require(!TestIcmpEcho.exactReply(ipv6,sent,wrong,wrong.length),"Wrong ICMP sequence accepted");
+            wrong=echo.clone();wrong[0]=(byte)(ipv6?128:8);
+            require(!TestIcmpEcho.exactReply(ipv6,sent,wrong,wrong.length),"ICMP request masquerades as reply");
+            wrong=echo.clone();wrong[1]=1;
+            require(!TestIcmpEcho.exactReply(ipv6,sent,wrong,wrong.length),"ICMP nonzero code accepted");
+            require(!TestIcmpEcho.exactReply(ipv6,sent,echo,echo.length-1),"Truncated ICMP accepted");
+        }
+        InetAddress local=InetAddress.getByAddress(new byte[]{10,0,2,2});
+        TestIcmpEcho.Result cancelled=TestIcmpEcho.measure(manager,icmpPhysical,local,1000,()->false);
+        require(cancelled.status==TestIcmpEcho.Status.CANCELLED&&"admission".equals(cancelled.stage),"Cancelled ICMP opened a socket");
+        for(int i=0;i<2;i++){
+            TestIcmpEcho.Result probe=TestIcmpEcho.measure(manager,icmpPhysical,local,3000,()->true);
+            report.append("ICMP_BOUND_RESULT family=4 index=").append(i).append(" status=").append(probe.status)
+                .append(" stage=").append(probe.stage).append(" ms=").append(probe.ms).append("\n");
+            require(probe.status==TestIcmpEcho.Status.REPLY&&probe.ms>0,"Network-bound actual ICMP capability absent: "+probe.status+" "+probe.stage);
+            require(icmpPhysical.equals(TestPing.physical(manager)),"ICMP physical network changed");
+        }
+        report.append("ICMP_PACKET_PARSER_PASS ipv4=6 ipv6=6\n");
+    }
+    private void verifyIcmpBlockedWhileVpn()throws Exception{
+        ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+        require(TestVpnService.hasTunnelingPolicy()&&TestPing.physical(manager)==null,"ICMP VPN precondition absent");
+        TestIcmpEcho.Result cancelled=TestIcmpEcho.measure(manager,icmpPhysical,InetAddress.getByAddress(new byte[]{10,0,2,2}),1000,()->true);
+        require(cancelled.status==TestIcmpEcho.Status.CANCELLED&&"admission".equals(cancelled.stage),"ICMP admitted while VPN active");
+        report.append("XRAY_ICMP_CAPABILITY_PASS ipv4_echo=2 ipv6_parser=1 cancel_before=1 vpn_denied=1 no_tcp_fallback=1\n");
     }
     private String ownPayload(String nonce)throws Exception{
         try(Socket socket=new Socket()){
@@ -240,6 +283,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
                 catch(IOException expected){}
             }
             long session=TestVpnService.connectedAtElapsed;
+            if("all".equals(phase))verifyIcmpBlockedWhileVpn();
             payloads(phase,own,peer);
             if(editWhileActive){
                 editThroughUI(TestAppRouting.Mode.ALL,null,false);
@@ -265,6 +309,7 @@ public final class SplitRoutingInstrumentation extends Instrumentation {
             try{
                 require(android.net.VpnService.prepare(context)==null,"VPN permission fixture absent");
                 stopService();
+                verifyIcmpEchoCapability();
                 payloads("baseline",false,false);
                 scenario("all",TestAppRouting.Mode.ALL,null,true,true,false);
                 scenario("include-self",TestAppRouting.Mode.INCLUDE,context.getPackageName(),true,false,true);
