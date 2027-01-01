@@ -220,9 +220,15 @@ class AutoVerifiedRuntimeFixtureTest {
             val syntheticTagSource = unsupportedJson.replace(
                 """{"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true}""",
                 """{"type":"selector","remarks":"Anonymous display","outbounds":["a","b"]},{"type":"selector","tag":"Blocked","outbounds":["a","b","selector-3"]}""")
+            val selfCycleSource=unsupportedJson.replace(
+                """{"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true}""",
+                """{"type":"selector","tag":"Blocked","outbounds":["a","b","Blocked"],"default":"a"}""")
+            val mutualCycleSource=unsupportedJson.replace(
+                """{"type":"selector","tag":"Blocked","outbounds":["a","b"],"interrupt_exist_connections":true}""",
+                """{"type":"selector","tag":"Blocked","outbounds":["a","Loop"]},{"type":"urltest","tag":"Loop","outbounds":["b","Blocked"]}""")
             var blockedCommands = 0
             try {
-                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson,duplicateGroupJson,duplicateLeafJson) + xrayBlockedSources + serviceBlockedSources + syntheticTagSource) {
+                for (raw in listOf(unsupportedJson,unsupportedYaml,unsupportedModeJson,unsupportedModeYaml,unknownSelectorJson,malformedJson,duplicateGroupJson,duplicateLeafJson) + xrayBlockedSources + serviceBlockedSources + syntheticTagSource + selfCycleSource + mutualCycleSource) {
                     val parsed = SubscriptionImportPipeline.parseDetailed(raw,null,emptyMap(),null)
                     assertEquals(2,parsed.entries.size)
                     if (raw in xrayBlockedSources) {
@@ -235,6 +241,9 @@ class AutoVerifiedRuntimeFixtureTest {
                         assertEquals(listOf("Duplicate A","Duplicate B","Parent"),parsed.groups.map{it.name})
                         assertEquals(3,parsed.groups.map{it.tag}.toSet().size)
                         assertTrue(parsed.groups.all{it.isUnavailable()})
+                    } else if (raw == mutualCycleSource) {
+                        assertEquals(listOf("Blocked","Loop","Parent"),parsed.groups.map{it.name})
+                        assertTrue(parsed.groups.all{it.isUnavailable() && it.memberTags.size==2 && it.defaultTag==null})
                     } else if (raw == syntheticTagSource) {
                         assertEquals(listOf("Anonymous display","Blocked","Parent"),parsed.groups.map{it.name})
                         assertFalse(parsed.groups.first().isUnavailable())
@@ -292,13 +301,14 @@ class AutoVerifiedRuntimeFixtureTest {
                         .remove("groups_$keyA").commit())
                 }
             }
-            assertEquals(58,blockedCommands)
+            assertEquals(68,blockedCommands)
             Log.i("AutoVerifiedFixture","UNSUPPORTED_SELECTOR_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","UNSUPPORTED_URLTEST_POLICY_PASS formats=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","MALFORMED_SELECTOR_POLICY_PASS variants=2 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","AMBIGUOUS_SOURCE_TAG_PASS variants=2 blocked=10 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","AMBIGUOUS_XRAY_SOURCE_TAG_PASS variants=4 blocked=8 no_tun=1 no_candidate=1 browse_preserved=1")
             Log.i("AutoVerifiedFixture","SERVICE_SYNTHETIC_SOURCE_TAG_PASS variants=4 blocked=16 no_tun=1 no_candidate=1 browse_preserved=1")
+            Log.i("AutoVerifiedFixture","CYCLIC_SOURCE_GROUP_PASS variants=2 blocked=10 no_tun=1 no_candidate=1 browse_preserved=1")
             repeat(4) { iteration ->
                 synchronized(SubscriptionMutationLock.lock) {
                     store.select(a)

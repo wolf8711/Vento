@@ -331,6 +331,33 @@ class ClashProviderUriRegressionTest {
         assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
     }
 
+    @Test fun cyclicProviderGroupsStayVisibleWithoutExecutableAutoButAcyclicSharedLeafWorks() {
+        val raw = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"selector","tag":"self","outbounds":["a","self"],"default":"a"},
+            {"type":"selector","tag":"cycle-a","outbounds":["a","cycle-b"]},
+            {"type":"urltest","tag":"cycle-b","outbounds":["b","cycle-a"]},
+            {"type":"urltest","tag":"parent","outbounds":["cycle-a","b"]},
+            {"type":"selector","tag":"left","outbounds":["a"]},
+            {"type":"selector","tag":"right","outbounds":["a","b"]},
+            {"type":"selector","tag":"diamond","outbounds":["left","right"]}
+        ]}"""
+        val parsed=VpnSubscriptionParser.parseDetailed(raw)
+        assertEquals(2,parsed.entries.size)
+        val g=parsed.groups.associateBy { it.tag }
+        val invalid=setOf("self","cycle-a","cycle-b","parent")
+        assertTrue(invalid.all { g.getValue(it).let { group ->
+            group.isUnavailable() && !group.isAutomatic() && !group.manualSelector && group.defaultTag==null && group.memberTags.isNotEmpty()
+        } })
+        val shown=rows(parsed).associateBy { it.title }
+        assertTrue(invalid.all { shown.getValue(it).let { row -> row.unavailable && row.profile==null && row.probeIds.isEmpty() } })
+        assertTrue(listOf("left","right","diamond").all { !g.getValue(it).isUnavailable() })
+        val host=parsed.entries.associate { it.second.identity to it.second.server }
+        assertEquals(listOf("a.example","b.example"),g.getValue("diamond").memberTags.map(host::getValue))
+        assertEquals(parsed.groups,SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+    }
+
     @Test fun singBoxServiceAndSyntheticTagsNeverBecomeProxyOnlyAuto() {
         val raw = """{"outbounds":[
             {"type":"socks","tag":"a","server":"a.example","server_port":1080},
