@@ -64,11 +64,11 @@ static VOID WINAPI completed(PVOID context, PDNS_QUERY_RESULT result) {
 static DNS_STATUS begin(Query& q, const std::string& name, const sockaddr_in& addr, ULONG idx) {
     if(!q.complete) fail("event",GetLastError());
     q.name.assign(name.begin(),name.end());
-    q.servers.MaxCount=1; q.servers.AddrCount=1; q.servers.Family=AF_INET;
+    q.servers.MaxCount=1; q.servers.AddrCount=1; // Microsoft sample uses zero-initialized family and explicit sockaddr family.
     std::memcpy(q.servers.AddrArray[0].MaxSa,&addr,sizeof(addr));
     q.req.Version=DNS_QUERY_REQUEST_VERSION1;
     q.req.QueryName=q.name.c_str(); q.req.QueryType=DNS_TYPE_A;
-    q.req.QueryOptions=DNS_QUERY_BYPASS_CACHE|DNS_QUERY_WIRE_ONLY|DNS_QUERY_NO_HOSTS_FILE|DNS_QUERY_NO_NETBT|DNS_QUERY_NO_MULTICAST|DNS_QUERY_TREAT_AS_FQDN;
+    q.req.QueryOptions=DNS_QUERY_WIRE_ONLY|DNS_QUERY_NO_NETBT|DNS_QUERY_NO_MULTICAST|DNS_QUERY_TREAT_AS_FQDN;
     q.req.pDnsServerList=&q.servers;
     q.req.InterfaceIndex=idx;
     q.req.pQueryCompletionCallback=completed;
@@ -89,8 +89,10 @@ static void await(Query& q, DNS_STATUS rc) {
 int main() {
     WSADATA ws{}; if(WSAStartup(MAKEWORD(2,2),&ws)) fail("WSAStartup");
     SOCKET s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP); if(s==INVALID_SOCKET) fail("socket",WSAGetLastError());
-    sockaddr_in server{};server.sin_family=AF_INET;server.sin_port=0;server.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    if(bind(s,reinterpret_cast<sockaddr*>(&server),sizeof(server))) fail("bind",WSAGetLastError());
+    sockaddr_in server{};server.sin_family=AF_INET;server.sin_port=htons(53);server.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    BOOL exclusive=TRUE;
+    if(setsockopt(s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive))) fail("exclusive bind option",WSAGetLastError());
+    if(bind(s,reinterpret_cast<sockaddr*>(&server),sizeof(server))) fail("isolated loopback DNS port unavailable",WSAGetLastError());
     int size=sizeof(server);
     if(getsockname(s,reinterpret_cast<sockaddr*>(&server),&size)) fail("getsockname",WSAGetLastError());
     DWORD idx=0; if(GetBestInterface(server.sin_addr.s_addr,&idx)!=NO_ERROR || idx==0) fail("loopback index");
