@@ -33,14 +33,37 @@ adb install -r "$LAB/probe.apk"
 adb shell cmd appops set org.vento.xraylab.safety ACTIVATE_VPN allow
 adb shell pm list packages -U | grep -E '^package:(org.vento.xraylab.safety|com.vento.leakprobe) uid:' | tee "$OUT/independent-uids.log"
 test "$(awk -F'uid:' '{print $2}' "$OUT/independent-uids.log" | sort -u | wc -l)" = 2
-adb shell svc wifi enable
-adb shell svc data enable
+# Split rules are tested against a stable physical transport here. API 29
+# switched CELLULAR -> WIFI mid-test on the prior run, after a real TUN
+# had been established; network transition behavior is exercised separately.
+API="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+if [ "$API" = 29 ]; then
+  adb shell svc wifi disable
+  adb shell svc data enable
+else
+  adb shell svc wifi enable
+  adb shell svc data enable
+fi
 check_peer(){
   printf '00000000000000000000000000000000\n' | timeout 6 adb shell 'toybox nc -w 3 10.0.2.2 39130' | grep -Fx 'direct:00000000000000000000000000000000'
 }
 ready=0
 for attempt in {1..30};do if check_peer;then ready=1;break;fi;sleep 1;done
 test "$ready" = 1
+if [ "$API" = 29 ]; then
+  # Prove the same default netId and the exact local peer three times.
+  default_id=""
+  for sample in 1 2 3; do
+    adb shell dumpsys connectivity > "$OUT/default-$sample.txt"
+    current="$(sed -n 's/.*Active default network: *\([0-9][0-9]*\).*/\1/p' "$OUT/default-$sample.txt" | head -1)"
+    test -n "$current"
+    grep -qE "NetworkAgentInfo.*(MOBILE|CELLULAR).*network\{$current\}" "$OUT/default-$sample.txt"
+    if [ -z "$default_id" ]; then default_id="$current"; else test "$current" = "$default_id"; fi
+    check_peer
+    sleep 2
+  done
+  echo "SPLIT_STATIC_CELLULAR_PREFLIGHT api=29 samples=3" | tee "$OUT/transport-preflight.txt"
+fi
 adb shell ip -4 addr show > "$OUT/interfaces.txt"
 adb shell dumpsys connectivity > "$OUT/before-connectivity.txt"
 adb shell input keyevent KEYCODE_WAKEUP
