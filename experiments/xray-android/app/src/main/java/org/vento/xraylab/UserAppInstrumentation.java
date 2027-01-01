@@ -3393,6 +3393,23 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestProfiles.Result changedEndpoint=TestProfiles.parse(defaultYaml.replace("default-selected: Inline B","default-selected: Inline A").replace("port: 19522","port: 19524"));
                 TestProfiles.Result pending=changedEndpoint.preserveChoices(explicit);
                 require("pending".equals(pending.rows.get(1).choiceOrigin)&&pending.rows.get(1).profile==null&&changedEndpoint.preserveChoices(pending).rows.get(1).profile==null,"Stale explicit choice silently fell back");
+                // Regression: a user-selected group must not become an unrelated fixed
+                // profile when the provider removes all but one member.
+                String shrunkA=defaultYaml.replace("use: [b, a], default-selected: Inline B","use: [a], default-selected: Inline A");
+                String shrunkB=defaultYaml.replace("use: [b, a], default-selected: Inline B","use: [b], default-selected: Inline B");
+                TestProfiles.Result soleA=TestProfiles.parse(shrunkA).preserveChoices(explicit);
+                TestProfiles.Row soleARow=soleA.rows.get(1);
+                require(soleARow.selector!=null&&soleARow.selector.names.equals(java.util.Collections.singletonList("Inline A"))
+                    &&soleARow.memberIndex==-1&&soleARow.profile==null&&"pending".equals(soleARow.choiceOrigin),"Shrunk selector silently replaced explicit member");
+                TestProfiles.Row soleB=TestProfiles.parse(shrunkB).preserveChoices(explicit).rows.get(1);
+                require(soleB.selector!=null&&soleB.memberIndex==0&&"user".equals(soleB.choiceOrigin)
+                    &&soleB.profile.outbound.getJSONObject("settings").getInt("port")==19522,"Shrunk selector lost exact explicit member");
+                TestProfiles.Row explicitA=soleA.withChoice(1,0).rows.get(1);
+                require("user".equals(explicitA.choiceOrigin)&&explicitA.profile.outbound.getJSONObject("settings").getInt("port")==19521,"Explicit single option not applied");
+                TestProfiles.Row expandedAgain=changedDefault.preserveChoices(soleA).rows.get(1);
+                require(expandedAgain.profile==null&&"pending".equals(expandedAgain.choiceOrigin),"Expansion silently applied provider default");
+                TestProfiles.Result unavailable=TestProfiles.parse(defaultYaml.replace("use: [b, a], default-selected: Inline B","use: [foreign], default-selected: Inline A")).preserveChoices(soleA);
+                require(unavailable.rows.get(1).profile==null&&changedDefault.preserveChoices(unavailable).rows.get(1).profile==null,"Unavailable interim lost pending choice");
                 for(String invalidDefault:new String[]{"Missing","DIRECT","Inline Manual","true","''","[Inline B]"}){
                     TestProfiles.Row invalid=TestProfiles.parse(defaultYaml.replace("default-selected: Inline B","default-selected: "+invalidDefault)).rows.get(1);
                     require(invalid.selector==null&&invalid.profile==null,"Invalid default admitted");
