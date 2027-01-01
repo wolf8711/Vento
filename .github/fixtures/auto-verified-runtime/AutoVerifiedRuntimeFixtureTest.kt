@@ -379,35 +379,29 @@ class AutoVerifiedRuntimeFixtureTest {
                     if (!clicked) {
                         instrumentation.waitForIdleSync()
                         val root=ui.rootInActiveWindow
-                        val matches=root?.findAccessibilityNodeInfosByText(label).orEmpty().filter {
-                            (exactTitle(it.text) || exactTitle(it.contentDescription)) && it.packageName?.toString()==app.packageName && it.isVisibleToUser
+                        // API 33's actual tree shows the exact visible title,
+                        // but findAccessibilityNodeInfosByText returned no
+                        // usable match for this Compose virtual hierarchy.
+                        val matches=mutableListOf<Pair<android.view.accessibility.AccessibilityNodeInfo,android.view.accessibility.AccessibilityNodeInfo>>()
+                        fun findExact(node: android.view.accessibility.AccessibilityNodeInfo?, ancestor: android.view.accessibility.AccessibilityNodeInfo?=null, depth: Int=0) {
+                            if (node==null || depth>25) return
+                            val own=node.packageName?.toString()==app.packageName && node.isVisibleToUser
+                            val clickable=if (own && node.isClickable && node.isEnabled) node else ancestor
+                            if (own && clickable!=null && (exactTitle(node.text) || exactTitle(node.contentDescription))) matches.add(node to clickable)
+                            for (i in 0 until node.childCount) findExact(node.getChild(i),clickable,depth+1)
                         }
+                        findExact(root)
+                        Log.i("DefaultRowUI", "attempt=$attempt exactTitleMatches=${matches.size}")
                         if (attempt==0 || attempt==5 || attempt==17) dumpVisibleTree(root)
-                        // Compose can merge the title and protocol subtitle in
-                        // one accessibility node. Require an exact first title,
-                        // then deduplicate the actual enabled clickable row.
-                        val targets=matches.mapNotNull { match ->
-                            var node: android.view.accessibility.AccessibilityNodeInfo?=match
-                            var target: android.view.accessibility.AccessibilityNodeInfo?=null
-                            for (i in 0..5) {
-                                val current=node ?: break
-                                if (current.isClickable && current.isEnabled && current.isVisibleToUser &&
-                                    current.packageName?.toString()==app.packageName) {
-                                    target=current; break
-                                }
-                                node=current.parent
-                            }
-                            target
-                        }.distinctBy { android.graphics.Rect().also(it::getBoundsInScreen).toShortString() }
+                        val targets=matches.distinctBy { android.graphics.Rect().also(it.second::getBoundsInScreen).toShortString() }
                         if (targets.size==1) {
-                            val target=targets.single()
-                            val rect=android.graphics.Rect().also(target::getBoundsInScreen)
+                            val (titleNode,target)=targets.single()
+                            val rect=android.graphics.Rect().also(titleNode::getBoundsInScreen)
                             assertTrue("Real row bounds",!rect.isEmpty)
-                            clicked=target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-                            if (!clicked) {
-                                shell("input tap ${rect.centerX()} ${rect.centerY()}")
-                                clicked=true
-                            }
+                            val rowBounds=android.graphics.Rect().also(target::getBoundsInScreen)
+                            assertTrue("Title inside clickable row",rowBounds.contains(rect.centerX(),rect.centerY()))
+                            shell("input tap ${rect.centerX()} ${rect.centerY()}")
+                            clicked=true
                         }
                         if (!clicked) {
                             val dm=app.resources.displayMetrics
