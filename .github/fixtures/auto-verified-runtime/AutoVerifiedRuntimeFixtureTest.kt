@@ -521,6 +521,68 @@ class AutoVerifiedRuntimeFixtureTest {
                     assertFalse(autoRuns.busy())
                     assertTrue(hasTun())
                     Log.i("AutoVerifiedFixture","MANUAL_SELECTOR_SHRINK_PASS nonce=$manualNonce override=1 exact_tun=3 active_preserved=1 pending=1 explicit_single=1 no_auto=1")
+                    assertFalse("Earlier default generation must stay retired after reselecting B",
+                        store.validatesManualBinding(defaultBinding,manualIdentity,manualKey,requireSelected=false))
+                    assertFalse("Removed alternative must stay retired",
+                        store.validatesManualBinding(alternativeBinding,alternative.identity,manualKey,requireSelected=false))
+                    assertTrue("New exact selection generation must be authorized",
+                        store.validatesManualBinding(replacementBinding,manualIdentity,manualKey,requireSelected=true))
+                    Log.i("AutoVerifiedFixture","MANUAL_SELECTOR_NONCE_RETIRE_PASS previous_default=0 previous_alternative=0 replacement=1")
+                    // A failed AUTO from an active explicit selector must restore the
+                    // same accepted group/source/member, not the currently browsed row.
+                    // Initial Home fixture showed only the manual source; restore
+                    // the earlier isolated A/C fixture subscriptions for this case.
+                    val rejected=store.save("socks5://10.0.2.2:38082#Fixture-A")
+                    val browsed=store.save("socks5://10.0.2.2:38083#Fixture-C")
+                    assertEquals(a.identity,rejected.identity)
+                    assertEquals(c.identity,browsed.identity)
+                    synchronized(SubscriptionMutationLock.lock) {
+                        check(prefs.edit().putStringSet("urls",setOf(manualUrl,urlA,urlC))
+                            .putStringSet("profiles_$keyA",setOf(rejected.identity))
+                            .putStringSet("profiles_$keyC",setOf(browsed.identity))
+                            .putString("runtime_policy_$keyA","""{"dns":{"servers":[{"type":"tcp","tag":"fixture-dns","server":"10.0.2.2","server_port":38053,"detour":"proxy"}],"final":"fixture-dns","strategy":"ipv4_only"}}""")
+                            .putString("home_last_selected_subscription",urlC).commit())
+                        store.select(browsed)
+                    }
+                    assertTrue(store.validatesManualBinding(replacementBinding,manualIdentity,manualKey,requireSelected=false))
+                    assertNull(store.currentManualBinding())
+                    val previousProtection=protection.getBoolean("protect_active_transitions",true)
+                    val hadProtection=protection.contains("protect_active_transitions")
+                    check(protection.edit().putBoolean("protect_active_transitions",false).commit())
+                    try {
+                        val failed=AtomicReference<Pair<Boolean,String>?>(null)
+                        val attempts=java.util.concurrent.atomic.AtomicInteger()
+                        val rejectedScope=AutoCandidateScope(mapOf(rejected.identity to AutoCandidateChoice(urlA,"Rejected A")),
+                            subscriptionUrl=urlA,filterByUpstream=false,orderedFallback=true)
+                        val rollback=AutoConnectCoordinator.start(app,scope=rejectedScope,switchFromActive=true,
+                            onProgress={if(it.contains("подключаю"))attempts.incrementAndGet()},
+                            onFinished={success,message,winner->assertNull(winner);failed.set(success to message)})
+                        try {
+                            await("Exact selector rollback after failed AUTO",110000){failed.get()!=null}
+                            val result=checkNotNull(failed.get())
+                            assertFalse(result.first)
+                            assertTrue(result.second,result.second.contains("Прежнее соединение восстановлено"))
+                            assertEquals(1,attempts.get())
+                            await("Selector rollback lease released"){!autoRuns.busy()}
+                            assertTrue(hasTun())
+                            assertEquals(VentoVpnService.STATUS_CONNECTED,status.getString(VentoVpnService.KEY_STATE,null))
+                            assertEquals(manualIdentity,status.getString(VentoVpnService.KEY_ACTIVE_PROFILE_ID,null))
+                            assertEquals(manualKey,status.getString(VentoVpnService.KEY_ACTIVE_SOURCE_KEY,null))
+                            assertEquals(manualIdentity,status.getString(VentoVpnService.KEY_DESIRED_PROFILE_ID,null))
+                            assertEquals(manualKey,status.getString(VentoVpnService.KEY_DESIRED_SOURCE_KEY,null))
+                            assertEquals(replacementBinding,status.getString(VentoVpnService.KEY_ACTIVE_MANUAL_SELECTOR,null))
+                            assertEquals(replacementBinding,status.getString(VentoVpnService.KEY_DESIRED_MANUAL_SELECTOR,null))
+                            assertEquals(browsed.identity,store.selected()?.identity)
+                            assertEquals(urlC,prefs.getString("home_last_selected_subscription",null))
+                            assertNull(store.currentManualBinding())
+                            Log.i("AutoVerifiedFixture","MANUAL_SELECTOR_ROLLBACK_PASS exact_tun=1 rejected=1 binding=1 browse_preserved=1")
+                        } finally {rollback.set(true)}
+                    } finally {
+                        val e=protection.edit()
+                        if(hadProtection)e.putBoolean("protect_active_transitions",previousProtection)
+                        else e.remove("protect_active_transitions")
+                        check(e.commit())
+                    }
                 } finally {
                     stop()
                     instrumentation.runOnMainSync { shrunkActivity.finish() }

@@ -397,11 +397,8 @@ class VpnProfileStore(context: Context) {
                 ?: error("Группа изменилась. Выберите сервер заново.")
             val encoded = checkNotNull(chosen.encode())
             val before = selectionRecordLocked()
-            val existing = ManualSelectorBinding.decode(before.manualBinding)
-            val binding = existing?.takeIf {
-                it.sourceKey == key && it.tagDigest == ManualSelectorChoices.tagDigest(groupTag) &&
-                    bindingMatchesLocked(it, profile.identity)
-            }?.encode() ?: ManualSelectorBinding.create(key, groupTag, profile.identity).encode()
+            val nonce = checkNotNull(chosen.bindingNonce(groupTag, profile.identity, groups, sourceIds))
+            val binding = ManualSelectorBinding.create(key, groupTag, profile.identity, nonce).encode()
             val generation = subscriptionPrefs.getLong("refresh_generation_$key", 0L)
             check(subscriptionPrefs.edit().putString(choiceKey, encoded).commit()) { "Не удалось сохранить выбор группы" }
             if (!prefs.edit().putString("selected", raw).putString(MANUAL_BINDING, binding).commit()) {

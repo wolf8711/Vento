@@ -82,15 +82,18 @@ class ManualSelectorChoicesTest {
     }
     @Test fun bindingUsesSourceGroupMemberAndFreshSelectionNonceWithoutCredentials() {
         val key = "a".repeat(32)
-        val binding = ManualSelectorBinding.create(key, tag, b)
+        val choices = chosen()
+        val nonce = requireNotNull(choices.bindingNonce(tag,b,listOf(group()),setOf(a,b)))
+        val binding = ManualSelectorBinding.create(key, tag, b, nonce)
         val token = binding.encode()
         assertEquals(binding, ManualSelectorBinding.decode(token))
-        assertNotEquals(token, ManualSelectorBinding.create(key,tag,b).encode())
+        val otherChoice = chosen()
+        val otherNonce = requireNotNull(otherChoice.bindingNonce(tag,b,listOf(group()),setOf(a,b)))
+        assertNotEquals(token, ManualSelectorBinding.create(key,tag,b,otherNonce).encode())
         assertFalse(token.contains(tag))
         assertFalse(token.contains(b))
         assertNull(ManualSelectorBinding.decode(token.dropLast(1)))
         assertNull(ManualSelectorBinding.decode("!invalid"))
-        val choices = chosen()
         assertTrue(binding.matches(b,listOf(group()),setOf(a,b),choices))
         assertFalse(binding.matches(a,listOf(group()),setOf(a,b),choices))
         assertFalse(binding.matches(b,listOf(group(label="another")),setOf(a,b),choices))
@@ -98,6 +101,46 @@ class ManualSelectorChoicesTest {
         assertFalse(binding.matches(b,listOf(group(listOf(a),a)),setOf(a),choices))
         val retired = choices.reconcile(listOf(group(listOf(a),a)),setOf(a))
         assertFalse(binding.matches(b,listOf(group()),setOf(a,b),retired))
+    }
+    @Test fun retirementOrChangePermanentlyInvalidatesEarlierBindingEvenAfterSameMemberReturns() {
+        val key = "a".repeat(32)
+        val groups = listOf(group())
+        val ids = setOf(a,b)
+        fun select(old: ManualSelectorChoices, id: String) = requireNotNull(old.choose(tag,id,groups,ids))
+        fun binding(choice: ManualSelectorChoices, id: String) = ManualSelectorBinding.create(
+            key,tag,id,requireNotNull(choice.bindingNonce(tag,id,groups,ids)))
+        val first = chosen()
+        val orig = binding(first,b)
+        val stable = select(ManualSelectorChoices.decode(first.encode()),b)
+        assertEquals(orig,binding(stable,b))
+        val reordered = listOf(group(listOf(b,a),b))
+        assertTrue(orig.matches(b,reordered,ids,stable.reconcile(reordered,ids)))
+        val retired = stable.reconcile(listOf(group(listOf(a),a)),setOf(a)).reconcile(groups,ids)
+        assertFalse(orig.matches(b,groups,ids,retired))
+        val reselected = select(retired,b)
+        assertFalse(orig.matches(b,groups,ids,reselected))
+        assertTrue(binding(reselected,b).matches(b,groups,ids,reselected))
+        val changed = select(select(stable,a),b)
+        assertFalse(orig.matches(b,groups,ids,changed))
+        assertTrue(binding(changed,b).matches(b,groups,ids,changed))
+    }
+
+    @Test fun legacyChoicePreservesVisibleMemberWithoutRevivingUnversionedBinding() {
+        val key = "a".repeat(32)
+        val groups = listOf(group())
+        val ids = setOf(a,b)
+        val legacy = org.json.JSONObject(mapOf(ManualSelectorChoices.tagDigest(tag) to
+            ManualSelectorChoices.memberDigest(b))).toString()
+        val state = ManualSelectorChoices.decode(legacy)
+        assertEquals(ManualSelectorChoices.Decision.Chosen(b),state.decision(tag,groups,ids))
+        assertEquals(legacy,state.reconcile(groups,ids).encode())
+        assertNull(state.bindingNonce(tag,b,groups,ids))
+        val old = ManualSelectorBinding.create(key,tag,b,"a".repeat(32))
+        assertFalse(old.matches(b,groups,ids,state))
+        val updated = requireNotNull(state.choose(tag,b,groups,ids))
+        val nonce = requireNotNull(updated.bindingNonce(tag,b,groups,ids))
+        assertFalse(old.matches(b,groups,ids,updated))
+        assertTrue(ManualSelectorBinding.create(key,tag,b,nonce).matches(b,groups,ids,updated))
     }
     @Test fun presentationRetainsProviderOrderAndRequiresExplicitReplacement() {
         val first = VpnShareLinkParser.parse("socks5://127.0.0.1:38081#First")

@@ -27,7 +27,7 @@ internal class ManualSelectorChoices private constructor(
         sourceIds: Set<String>
     ): Decision {
         if (corrupted) return Decision.Pending
-        val digest = choices[tagDigest(tag)] ?: return Decision.Unchosen
+        val digest = choices[tagDigest(tag)]?.substringBefore(':') ?: return Decision.Unchosen
         if (digest.isEmpty()) return Decision.Pending
         val group = exactManualSelector(tag, groups, sourceIds) ?: return Decision.Pending
         val matching = group.memberTags.filter { memberDigest(it) == digest }
@@ -46,7 +46,21 @@ internal class ManualSelectorChoices private constructor(
         if (identity !in group.memberTags) return null
         val key = tagDigest(tag)
         if (key !in choices && choices.size >= MAX_CHOICES) return null
-        return ManualSelectorChoices(choices + (key to memberDigest(identity)))
+        val digest = memberDigest(identity)
+        val old = choices[key]
+        // Keep the exact choice generation through ordinary refresh and browsing.
+        // Retired, changed and legacy unversioned decisions get a fresh nonce.
+        val next = old?.takeIf { it.substringBefore(':') == digest && record.matches(it) }
+            ?: "$digest:${freshNonce()}"
+        return ManualSelectorChoices(choices + (key to next))
+    }
+
+    /** A legacy digest still identifies the visible user choice, but cannot
+     * authenticate a previously issued binding. Explicit confirmation upgrades it. */
+    fun bindingNonce(tag: String, identity: String, groups: List<SingBoxConfigImporter.Group>,
+                     sourceIds: Set<String>): String? {
+        if (decision(tag, groups, sourceIds) != Decision.Chosen(identity)) return null
+        return choices[tagDigest(tag)]?.takeIf(record::matches)?.substringAfter(':')
     }
 
     /** Reconcile under the same lock and commit as the incoming source catalog. */
@@ -60,7 +74,7 @@ internal class ManualSelectorChoices private constructor(
             if (selected.isEmpty()) "" else {
                 val group = uniqueGroups[key]?.singleOrNull()
                 val current = group?.takeIf { validManualSelectorMembers(it, sourceIds) }
-                if (current != null && current.memberTags.count { memberDigest(it) == selected } == 1) selected else ""
+                if (current != null && current.memberTags.count { memberDigest(it) == selected.substringBefore(':') } == 1) selected else ""
             }
         }
         return ManualSelectorChoices(next)
@@ -72,12 +86,14 @@ internal class ManualSelectorChoices private constructor(
     companion object {
         private const val MAX_CHOICES = 2048
         private val hex = Regex("[0-9a-f]{64}")
+        private val record = Regex("[0-9a-f]{64}:[0-9a-f]{32}")
+        private fun freshNonce() = java.util.UUID.randomUUID().toString().replace("-", "")
         internal fun tagDigest(tag: String) = sha256ProfileHex("selector-tag:" + tag)
         internal fun memberDigest(id: String) = sha256ProfileHex("selector-member:" + id)
 
         fun decode(encoded: Any?): ManualSelectorChoices {
             if (encoded == null) return ManualSelectorChoices(emptyMap())
-            if (encoded !is String || encoded.length > MAX_CHOICES * 140 + 2)
+            if (encoded !is String || encoded.length > MAX_CHOICES * 174 + 2)
                 return ManualSelectorChoices(emptyMap(), corrupted = true)
             return runCatching {
                 val json = JSONObject(encoded)
@@ -85,7 +101,7 @@ internal class ManualSelectorChoices private constructor(
                 val values = linkedMapOf<String, String>()
                 for (key in json.keys()) {
                     val value = json.opt(key)
-                    require(hex.matches(key) && value is String && (value.isEmpty() || hex.matches(value)))
+                    require(hex.matches(key) && value is String && (value.isEmpty() || hex.matches(value) || record.matches(value)))
                     values[key] = value
                 }
                 ManualSelectorChoices(values)
@@ -134,7 +150,7 @@ internal data class ManualSelectorBinding private constructor(
     ): Boolean {
         if (ManualSelectorChoices.memberDigest(identity) != memberDigest) return false
         val group = groups.filter { ManualSelectorChoices.tagDigest(it.tag) == tagDigest }.singleOrNull() ?: return false
-        return choices.decision(group.tag, groups, sourceIds) == ManualSelectorChoices.Decision.Chosen(identity)
+        return choices.bindingNonce(group.tag, identity, groups, sourceIds) == selectionNonce
     }
 
     override fun toString() = "ManualSelectorBinding(redacted)"
@@ -142,10 +158,10 @@ internal data class ManualSelectorBinding private constructor(
     companion object {
         private val token = Regex("[0-9a-f]{32}\\.[0-9a-f]{64}\\.[0-9a-f]{64}\\.[0-9a-f]{32}")
 
-        fun create(sourceKey: String, tag: String, identity: String): ManualSelectorBinding {
-            require(sourceKey.matches(Regex("[0-9a-f]{32}")) && tag.isNotBlank() && identity.isNotBlank())
+        fun create(sourceKey: String, tag: String, identity: String, nonce: String): ManualSelectorBinding {
+            require(sourceKey.matches(Regex("[0-9a-f]{32}")) && tag.isNotBlank() && identity.isNotBlank() && nonce.matches(Regex("[0-9a-f]{32}")))
             return ManualSelectorBinding(sourceKey, ManualSelectorChoices.tagDigest(tag), ManualSelectorChoices.memberDigest(identity),
-                java.util.UUID.randomUUID().toString().replace("-", ""))
+                nonce)
         }
 
         fun decode(encoded: String?): ManualSelectorBinding? {
