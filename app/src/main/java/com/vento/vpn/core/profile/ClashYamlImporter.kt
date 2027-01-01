@@ -490,6 +490,46 @@ object ClashYamlImporter {
             resolvingGroups.remove(groupName)
             return members.toList().also { resolvedGroupMembers[groupName] = it }
         }
+        // The imported JSON has already flattened groups. Carry a separate
+        // witness for only those YAML selections whose actual membership/order
+        // is exact before flattening, including plain inline/HTTP providers.
+        val manualSelectorTags = linkedSetOf<String>()
+        val groupNameCounts = groupDefinitions.groupingBy { it.str("name") }.eachCount()
+        fun exactFlatSelector(g: Map<*, *>, name: String, members: List<String>): Boolean {
+            val groupFields = setOf("name", "type", "proxies", "use", "include-all-providers",
+                "default-selected", "serverDescription", "server-description", "description")
+            if (g["name"] !is String || g["name"] != name || groupNameCounts[name] != 1 ||
+                name in tagsByName || g.keys.any { it !is String || it !in groupFields }) return false
+            fun refs(key: String): List<String>? {
+                if (!g.containsKey(key)) return emptyList()
+                val raw = g[key] as? List<*> ?: return null
+                if (raw.any { it !is String || it.isBlank() || it != it.trim() }) return null
+                val result = raw.filterIsInstance<String>()
+                return result.takeIf { it.size == it.toSet().size }
+            }
+            val explicit = refs("proxies") ?: return false
+            val use = refs("use") ?: return false
+            val all = if (g.containsKey("include-all-providers"))
+                g["include-all-providers"] as? Boolean ?: return false else false
+            val exact = mutableListOf<String>()
+            for (ref in explicit) {
+                if (ref in groupsByName || ref.uppercase() in setOf("DIRECT", "REJECT", "GLOBAL", "PASS", "COMPATIBLE"))
+                    return false
+                exact += tagsByName[ref]?.singleOrNull() ?: return false
+            }
+            val providerRefs = if (all) providerDefinitions.keys.sortedWith(publicationNameOrder) else use
+            val providerFields = setOf("type", "url", "payload", "path", "interval", "header")
+            for (provider in providerRefs) {
+                val definition = providerDefinitions[provider] ?: return false
+                if (definition.keys.any { it !is String || it !in providerFields }) return false
+                val tags = providerNodeTags[provider]?.takeIf { it.isNotEmpty() } ?: return false
+                exact += tags
+            }
+            val labels = exact.map { proxyNamesByTag[it].orEmpty() }
+            return exact.size in 1..64 && exact.size == exact.toSet().size &&
+                labels.all { it.isNotBlank() && it !in groupsByName } && labels.size == labels.toSet().size &&
+                exact == members
+        }
         groupDefinitions.forEachIndexed { index, g ->
             val rawType = g.str("type").lowercase()
             val type = when (rawType) {
@@ -528,6 +568,7 @@ object ClashYamlImporter {
                     }
                 }
                 cleanProviderDescription(g.str("serverDescription", "server-description", "description"))?.let { out.put("description", it) }
+                if (rawType == "select" && exactFlatSelector(g, groupName, members)) manualSelectorTags += groupTag
                 outbounds.put(out)
             } else {
                 skipped += "proxy-group-empty:$groupName"
@@ -537,7 +578,7 @@ object ClashYamlImporter {
         if(outbounds.length()==0 && endpoints.length()==0)return SingBoxConfigImporter.Result(emptyList(),skipped.toList())
         val document = JSONObject().put("outbounds",outbounds)
         if (endpoints.length() > 0) document.put("endpoints", endpoints)
-        val result=SingBoxConfigImporter.parseClashWithUriLeaves(document.toString(), uriLeaves)
+        val result=SingBoxConfigImporter.parseClashWithUriLeaves(document.toString(), uriLeaves, manualSelectorTags)
         val policy = buildRuntimePolicy(root, skipped)
         return result.copy(skippedTypes=(skipped+result.skippedTypes).distinct(), runtimePolicy=policy,
             groups = result.groups.map { it.copy(sourceFormat = "YAML") })

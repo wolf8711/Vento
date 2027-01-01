@@ -201,6 +201,74 @@ class ClashProviderUriRegressionTest {
         assertEquals(setOf("Not a proxy", "Not an HTTP proxy"), rows(parsed).filter { it.unavailable }.map { it.title }.toSet())
     }
 
+    @Test fun manualSelectorWitnessIncludesOnlyExactFlatYamlMembers() {
+        val document = """
+            proxies:
+              - {name: First, type: socks5, server: first.example, port: 1080}
+              - {name: Second, type: socks5, server: second.example, port: 1080}
+            proxy-providers:
+              z:
+                type: inline
+                payload:
+                  - {name: Zed, type: socks5, server: z.example, port: 1080}
+              a:
+                type: inline
+                payload:
+                  - {name: Alpha, type: socks5, server: a.example, port: 1080}
+            proxy-groups:
+              - {name: Manual, type: select, proxies: [Second, First]}
+              - {name: Scoped, type: select, use: [z, a], default-selected: Alpha}
+              - {name: Included, type: select, include-all-providers: true, use: [z]}
+              - {name: Nested, type: select, proxies: [Manual]}
+              - {name: Service, type: select, proxies: [First, DIRECT]}
+              - {name: Duplicate, type: select, proxies: [First, First]}
+              - {name: UnsupportedPolicy, type: select, proxies: [First, Second], disable-udp: true}
+              - {name: BadDefault, type: select, proxies: [First, Second], default-selected: Missing}
+              - {name: Automatic, type: fallback, proxies: [First, Second]}
+        """.trimIndent()
+        val parsed = VpnSubscriptionParser.parseDetailed(document)
+        val groups = parsed.groups.associateBy { it.name }
+        val host = parsed.entries.associate { it.second.identity to it.second.server }
+        assertEquals(setOf("Manual", "Scoped", "Included"), parsed.groups.filter { it.manualSelector }.map { it.name }.toSet())
+        assertEquals(listOf("second.example", "first.example"), groups.getValue("Manual").memberTags.map(host::getValue))
+        assertEquals(listOf("z.example", "a.example"), groups.getValue("Scoped").memberTags.map(host::getValue))
+        assertEquals("a.example", groups.getValue("Scoped").defaultTag?.let(host::getValue))
+        assertEquals(listOf("a.example", "z.example"), groups.getValue("Included").memberTags.map(host::getValue))
+        assertEquals(parsed.groups, SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+    }
+
+    @Test fun manualSelectorWitnessRejectsJsonNestedAliasedAndUnknownPolicy() {
+        val document = """{"outbounds":[
+            {"type":"socks","tag":"a","server":"a.example","server_port":1080},
+            {"type":"socks","tag":"b","server":"b.example","server_port":1080},
+            {"type":"socks","tag":"alias","server":"a.example","server_port":1080},
+            {"type":"direct","tag":"direct"},
+            {"type":"selector","tag":"manual","outbounds":["b","a"]},
+            {"type":"selector","tag":"explicit","outbounds":["a","b"],"default":"b"},
+            {"type":"selector","tag":"nested","outbounds":["manual"]},
+            {"type":"selector","tag":"same","outbounds":["a","alias"]},
+            {"type":"selector","tag":"repeat","outbounds":["a","a"]},
+            {"type":"selector","tag":"service","outbounds":["a","direct"]},
+            {"type":"selector","tag":"unknown","outbounds":["a","b"],"default":"missing"},
+            {"type":"selector","tag":"interrupt","outbounds":["a","b"],"interrupt_exist_connections":true},
+            {"type":"selector","tag":"wrong-type","outbounds":["a","b"],"default":1},
+            {"type":"urltest","tag":"automatic","outbounds":["a","b"]}
+        ]}"""
+        val parsed = VpnSubscriptionParser.parseDetailed(document)
+        val groups = parsed.groups.associateBy { it.tag }
+        val host = parsed.entries.associate { it.second.identity to it.second.server }
+        assertEquals(setOf("manual", "explicit"), parsed.groups.filter { it.manualSelector }.map { it.tag }.toSet())
+        assertEquals(listOf("b.example", "a.example"), groups.getValue("manual").memberTags.map(host::getValue))
+        assertEquals("b.example", groups.getValue("explicit").defaultTag?.let(host::getValue))
+        assertEquals(parsed.groups, SingBoxConfigImporter.decodeGroups(SingBoxConfigImporter.encodeGroups(parsed.groups)))
+        val stored = org.json.JSONArray(SingBoxConfigImporter.encodeGroups(parsed.groups))
+        val row = (0 until stored.length()).map(stored::getJSONObject).single { it.optString("tag") == "manual" }
+        row.put("members", org.json.JSONArray(listOf("a", "a")))
+        assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
+        row.put("members", org.json.JSONArray(listOf(1, 2)))
+        assertFalse(SingBoxConfigImporter.decodeGroups(stored.toString()).single { it.tag == "manual" }.manualSelector)
+    }
+
     @Test fun internalUriMarkerCannotCreateUsableUntrustedJsonLeaf() {
         val document = """{"outbounds":[{"type":"vento:clash-uri-leaf","tag":"fake"},{"type":"socks","tag":"real","server":"local.example","server_port":1080}]}"""
         val parsed = VpnSubscriptionParser.parseDetailed(document)

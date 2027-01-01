@@ -23,7 +23,9 @@ object SingBoxConfigImporter {
         val protocolHint: String? = null,
         val sourceFormat: String? = null,
         val unavailableReason: String? = null,
-        val nativeUrlTest: NativeUrlTestDeclaration? = null
+        val nativeUrlTest: NativeUrlTestDeclaration? = null,
+        /** True only for a proven flat, ordered selector over exact source-local leaf identities. */
+        val manualSelector: Boolean = false
     )
 
     data class Result(
@@ -48,6 +50,9 @@ object SingBoxConfigImporter {
             group.protocolHint?.let { encoded.put("protocol_hint", it) }
             group.sourceFormat?.let { encoded.put("source_format", it) }
             group.unavailableReason?.let { encoded.put("unavailable_reason", it) }
+            if (group.manualSelector && group.sourceFormat in setOf("JSON", "YAML") &&
+                validManualSelector(group.type, group.memberTags, group.defaultTag))
+                encoded.put("manual_selector", true)
             if (group.type == "urltest") group.nativeUrlTest?.encodeFor(group.memberTags)
                 ?.let { encoded.put("native_urltest", it) }
             array.put(encoded)
@@ -77,22 +82,33 @@ object SingBoxConfigImporter {
                     protocolHint = (item.opt("protocol_hint") as? String)?.takeIf(String::isNotBlank),
                     sourceFormat = (item.opt("source_format") as? String)?.takeIf(String::isNotBlank),
                     unavailableReason = (item.opt("unavailable_reason") as? String)?.takeIf(String::isNotBlank),
-                    nativeUrlTest = if (type == "urltest") NativeUrlTestDeclaration.decode(item.optJSONObject("native_urltest"), tags) else null
+                    nativeUrlTest = if (type == "urltest") NativeUrlTestDeclaration.decode(item.optJSONObject("native_urltest"), tags) else null,
+                    manualSelector = item.opt("manual_selector") == true &&
+                        item.optString("source_format") in setOf("JSON", "YAML") && members.length() == tags.size &&
+                        tags.indices.all { members.opt(it) == tags[it] } &&
+                        (item.isNull("default") || item.opt("default") is String) &&
+                        validManualSelector(type, tags, item.optString("default").takeIf { it.isNotBlank() && it != "null" })
                 )
             }
         }.getOrDefault(emptyList())
     }
 
-    fun parse(jsonText: String): Result = parseInternal(jsonText, emptyMap())
+    private fun validManualSelector(type: String, ids: List<String>, default: String?): Boolean =
+        type == "selector" && ids.size in 1..64 && ids.all { it.isNotBlank() } &&
+            ids.size == ids.toSet().size && (default == null || default in ids)
+
+    fun parse(jsonText: String): Result = parseInternal(jsonText, emptyMap(), null)
 
     /** Only the Clash importer can supply already-validated URI leaves.
      * An untrusted JSON document cannot create a usable synthetic outbound. */
     internal fun parseClashWithUriLeaves(
         jsonText: String,
-        leaves: Map<String, Pair<String, VpnProfile>>
-    ): Result = parseInternal(jsonText, leaves)
+        leaves: Map<String, Pair<String, VpnProfile>>,
+        manualSelectorTags: Set<String> = emptySet()
+    ): Result = parseInternal(jsonText, leaves, manualSelectorTags)
 
-    private fun parseInternal(jsonText: String, uriLeaves: Map<String, Pair<String, VpnProfile>>): Result {
+    private fun parseInternal(jsonText: String, uriLeaves: Map<String, Pair<String, VpnProfile>>,
+        clashManualSelectorTags: Set<String>?): Result {
         val root = try { JSONObject(jsonText) } catch (_: Exception) {
             throw VpnShareLinkParseException("Некорректный sing-box JSON")
         }
@@ -303,6 +319,28 @@ object SingBoxConfigImporter {
                     }
                 }
             }
+            val manualSelector = if (missing || group.type != "selector" || groupTagCounts[group.tag] != 1 ||
+                sourceTagCounts[group.tag] != 1 || (clashManualSelectorTags != null && group.tag !in clashManualSelectorTags)) false
+            else {
+                val source = sourceOutboundsByTag[group.tag]?.singleOrNull()
+                val raw = source?.optJSONArray("outbounds")
+                val tags = group.memberTags
+                // Do not infer a manual selector from a flattened nested group, a
+                // duplicate identity/name, service alias, or an unmodelled policy.
+                val fields = setOf("type", "tag", "outbounds", "default", "display_name", "description", "interrupt_exist_connections")
+                val rawDefault = source?.opt("default")
+                val hasValidDefault = source != null && (!source.has("default") ||
+                    (rawDefault is String && rawDefault in tags))
+                val interruptSafe = source != null && (!source.has("interrupt_exist_connections") ||
+                    source.opt("interrupt_exist_connections") == false)
+                source != null && source.opt("tag") == group.tag && source.keys().asSequence().all { it in fields } &&
+                    raw != null && raw.length() == tags.size && tags.size in 1..64 && tags.size == tags.toSet().size &&
+                    tags.indices.all { raw.opt(it) == tags[it] } && hasValidDefault && interruptSafe &&
+                    tags.none { it in byTag || it in unsupportedTags || it in serviceTags ||
+                        sourceTagCounts[it] != 1 || profileIdentitiesByTag[it]?.size != 1 } &&
+                    tags.map { profileIdentitiesByTag.getValue(it).single() } == expanded.ids &&
+                    expanded.ids.size == tags.size
+            }
             group.copy(type = when {
                     missing -> "provider-unavailable"
                     group.type == "fallback" -> "fallback:ordered"
@@ -316,7 +354,7 @@ object SingBoxConfigImporter {
                         ?.let { expand(listOf(it), true).ids.firstOrNull() }
                 },
                 unavailableReason = if (missing) "Неполный или неподдерживаемый состав группы" else null,
-                nativeUrlTest = nativeUrlTest)
+                nativeUrlTest = nativeUrlTest, manualSelector = manualSelector)
         }.toMutableList()
         // A provider can publish two standalone labels for exactly the same
         // connection (including aliases beside a referenced group member).
