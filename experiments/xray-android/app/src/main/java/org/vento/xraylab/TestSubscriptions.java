@@ -143,7 +143,9 @@ final class TestSubscriptions {
                             if(result.selectorMembers+selector.names.size()>TestProfiles.MAX_ROWS)throw new IOException("Too many selector members");
                             Object choice=entry.get("choice");
                             if(!(choice instanceof Integer))throw new IOException("Invalid selector choice");
-                            result.acceptSelector(selector,(Integer)choice);
+                            Object origin=entry.has("choiceOrigin")?entry.opt("choiceOrigin"):((Integer)choice<0?"none":"user");
+                            if(!(origin instanceof String)||selector.defaultIndex>=0&&!entry.has("choiceOrigin"))throw new IOException("Invalid selector choice origin");
+                            result.acceptSelector(selector,(Integer)choice,(String)origin);
                         }catch(Exception invalid){throw new IOException("Invalid saved selector",invalid);}
                     }else if(entry.optBoolean("accepted")){
                         if(consumed>=accepted.size())throw new IOException("Invalid entry index");
@@ -177,7 +179,7 @@ final class TestSubscriptions {
             JSONArray profiles=new JSONArray();
             JSONArray rows=new JSONArray();
             for(TestProfiles.Row entry:group.result.rows){
-                if(entry.selector!=null)rows.put(new JSONObject().put("accepted",false).put("selector",entry.selector.serialized()).put("choice",entry.memberIndex));
+                if(entry.selector!=null)rows.put(new JSONObject().put("accepted",false).put("selector",entry.selector.serialized()).put("choice",entry.memberIndex).put("choiceOrigin",entry.choiceOrigin));
                 else if(entry.profile!=null){
                     TestProfiles.Profile p=entry.profile;
                     profiles.put(new JSONObject().put("name",p.name).put("outbound",p.serialized()).put("providerDescription",p.providerDescription));
@@ -203,3 +205,4 @@ final class TestSubscriptions {
         return title.substring(0,Math.min(title.length(),80));
     }
 }
+

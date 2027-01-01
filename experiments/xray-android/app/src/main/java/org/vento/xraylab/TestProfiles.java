@@ -44,14 +44,22 @@ final class TestProfiles {
         final String name,description;
         final List<String> names;
         final List<Profile> choices;
+        final int defaultIndex;
         Selector(String name,String description,List<String> names,List<Profile> choices){
+            this(name,description,names,choices,-1);
+        }
+        Selector(String name,String description,List<String> names,List<Profile> choices,int defaultIndex){
+            if(defaultIndex< -1||defaultIndex>=choices.size())throw new IllegalArgumentException("Invalid selector default");
             this.name=name;this.description=safeDescription(description);
             this.names=Collections.unmodifiableList(new ArrayList<>(names));
             this.choices=Collections.unmodifiableList(new ArrayList<>(choices));
+            this.defaultIndex=defaultIndex;
         }
         JSONObject serialized()throws JSONException{
             JSONArray members=new JSONArray();for(int i=0;i<names.size();i++)members.put(new JSONObject().put("name",names.get(i)).put("outbound",choices.get(i).outbound));
-            return new JSONObject().put("name",name).put("description",description).put("members",members);
+            JSONObject result=new JSONObject().put("name",name).put("description",description).put("members",members);
+            if(defaultIndex>=0)result.put("default",names.get(defaultIndex));
+            return result;
         }
         int matching(Row previous){
             if(previous==null||previous.selector==null||previous.memberIndex<0||!name.equals(previous.name))return -1;
@@ -66,15 +74,22 @@ final class TestProfiles {
         final Profile profile;
         final Selector selector;
         final int memberIndex;
+        final String choiceOrigin;
         final String name,protocol,reason,providerDescription;
-        Row(Profile profile){this.profile=profile;selector=null;memberIndex=-1;name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";providerDescription=profile.providerDescription;}
-        Row(Selector selector,int memberIndex){
-            if(memberIndex<-1||memberIndex>=selector.choices.size())throw new IllegalArgumentException("Invalid selector member");
-            this.selector=selector;this.memberIndex=memberIndex;profile=memberIndex<0?null:selector.choices.get(memberIndex);
+        Row(Profile profile){this.profile=profile;selector=null;memberIndex=-1;choiceOrigin="none";name=profile.name;protocol=profile.group!=null?"GROUP":kind(profile.outbound.optString("protocol"));reason="";providerDescription=profile.providerDescription;}
+        Row(Selector selector,int memberIndex){this(selector,memberIndex,memberIndex<0?"none":"user");}
+        Row(Selector selector,int memberIndex,String choiceOrigin){
+            if(memberIndex<-1||memberIndex>=selector.choices.size()||
+                !(("none".equals(choiceOrigin)||"pending".equals(choiceOrigin))&&memberIndex<0||
+                  "user".equals(choiceOrigin)&&memberIndex>=0||
+                  "default".equals(choiceOrigin)&&memberIndex>=0&&memberIndex==selector.defaultIndex))
+                throw new IllegalArgumentException("Invalid selector choice or origin");
+            this.selector=selector;this.memberIndex=memberIndex;this.choiceOrigin=choiceOrigin;
+            profile=memberIndex<0?null:selector.choices.get(memberIndex);
             name=selector.name;protocol="GROUP";reason=profile==null?"SELECT_CHOICE_REQUIRED":"";providerDescription=selector.description;
         }
         Row(String name,String protocol,String reason){this(name,protocol,reason,"");}
-        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;selector=null;memberIndex=-1;this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
+        Row(String name,String protocol,String reason,String publisherDescription){this.profile=null;selector=null;memberIndex=-1;choiceOrigin="none";this.name=displayName(name);this.protocol=protocol;this.reason=reason;this.providerDescription=safeDescription(publisherDescription);}
         @Override public String toString(){return profile!=null?profile.toString():(name.isEmpty()?"Запись без названия":name)+"  ·  "+(providerDescription.isEmpty()?"":providerDescription+" · ")+protocol+" · "+reasonLabel(reason);}
     }
     private static String displayName(String name){
@@ -144,9 +159,13 @@ final class TestProfiles {
         final ArrayList<Row> rows=new ArrayList<>();
         boolean full(){if(rows.size()<MAX_ROWS)return false;capped=true;return true;}
         void accept(Profile profile){if(full())return;profiles.add(profile);rows.add(new Row(profile));}
-        void acceptSelector(Selector selector,int choice){
-            if(full())return;Row row=new Row(selector,choice);rows.add(row);selectorMembers+=selector.names.size();
+        void acceptSelector(Selector selector,int choice){acceptSelector(selector,choice,choice<0?"none":"user");}
+        void acceptSelector(Selector selector,int choice,String origin){
+            if(full())return;Row row=new Row(selector,choice,origin);rows.add(row);selectorMembers+=selector.names.size();
             if(row.profile!=null)profiles.add(row.profile);
+        }
+        void acceptPublishedSelector(Selector selector){
+            acceptSelector(selector,selector.defaultIndex,selector.defaultIndex<0?"none":"default");
         }
         int selectableInventory(){int count=profiles.size();for(Row row:rows)if(row.selector!=null&&row.profile==null)count++;return count;}
         int pendingChoices(){int count=0;for(Row row:rows)if(row.selector!=null&&row.profile==null)count++;return count;}
@@ -154,7 +173,7 @@ final class TestProfiles {
             if(row<0||row>=rows.size()||rows.get(row).selector==null)throw new IllegalArgumentException("Selector missing");
             Result next=new Result();
             for(int i=0;i<rows.size();i++){
-                Row old=rows.get(i),entry=i==row?new Row(old.selector,choice):old;
+                Row old=rows.get(i),entry=i==row?new Row(old.selector,choice,choice<0?"pending":"user"):old;
                 next.rows.add(entry);if(entry.profile!=null)next.profiles.add(entry.profile);
             }
             next.skipped=skipped;next.ignored=ignored;next.selectorMembers=selectorMembers;next.capped=capped;next.format=format;next.rejected.putAll(rejected);next.resolvedProviderNames.addAll(resolvedProviderNames);
@@ -168,8 +187,12 @@ final class TestProfiles {
             Result next=new Result();boolean changed=false;
             for(Row row:rows){
                 if(row.selector!=null&&!duplicates.contains(row.name)){
-                    int matched=row.selector.matching(oldChoices.get(row.name));
-                    if(matched>=0&&matched!=row.memberIndex){row=new Row(row.selector,matched);changed=true;}
+                    Row old=oldChoices.get(row.name);
+                    if(old!=null && ("user".equals(old.choiceOrigin)||"pending".equals(old.choiceOrigin))){
+                        int matched=row.selector.matching(old);
+                        String origin=matched>=0?"user":"pending";
+                        if(matched!=row.memberIndex||!origin.equals(row.choiceOrigin)){row=new Row(row.selector,matched,origin);changed=true;}
+                    }
                 }
                 next.rows.add(row);if(row.profile!=null)next.profiles.add(row.profile);
             }
@@ -461,8 +484,16 @@ final class TestProfiles {
         JSONObject canonical=new JSONObject().put("remarks",groupName).put("outbounds",all).put("routing",routing);
         return parseBalancerDocument(canonical,all,groupName).publication(groupName,description);
     }
+    private static int exactSelectorDefault(JSONObject group,String field,List<String> names)throws Exception{
+        if(!group.has(field))return -1;
+        Object raw=group.opt(field);
+        require(raw instanceof String&&safeSelectName((String)raw),"CLASH_GROUP");
+        int found=names.indexOf((String)raw);
+        require(found>=0&&found==names.lastIndexOf((String)raw),"CLASH_GROUP");
+        return found;
+    }
     private static Selector clashSelect(JSONObject group,ClashSelectIndex index)throws Exception{
-        require(group!=null&&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","proxies","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
+        require(group!=null&&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","proxies","default-selected","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
         Object rawName=group.opt("name");JSONArray refs=group.optJSONArray("proxies");
         require(rawName instanceof String&&refs!=null&&refs.length()>0&&refs.length()<=32,"CLASH_GROUP");
         String name=(String)rawName,description=jsonDescription(group);
@@ -475,7 +506,7 @@ final class TestProfiles {
             Profile member=fromClash(leaf);require(member.group==null&&member.dependencies.length()==0,"CLASH_GROUP");
             names.add(ref);choices.add(selectedClashMember(name,description,member.outbound));
         }
-        return new Selector(name,description,names,choices);
+        return new Selector(name,description,names,choices,exactSelectorDefault(group,"default-selected",names));
     }
     private static void appendNestedChoice(String groupName,String description,String ref,Profile member,
             ClashSelectIndex index,List<String> names,List<Profile> choices,Set<String> seen)throws Exception{
@@ -489,7 +520,7 @@ final class TestProfiles {
     private static Selector nestedClashSelect(JSONObject group,ClashSelectIndex index,JSONObject providers,
             Map<String,Result> resolved,boolean policyFree)throws Exception{
         require(policyFree&&resolved!=null&&providers!=null&&group!=null
-            &&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","use","proxies","include-all-providers","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
+            &&"select".equals(group.opt("type"))&&onlyKeys(group,"name","type","use","proxies","include-all-providers","default-selected","description","subtitle","serverDescription","server_description"),"CLASH_GROUP");
         Object rawName=group.opt("name");JSONArray uses=group.optJSONArray("use");
         if(group.has("include-all-providers"))require(group.opt("include-all-providers") instanceof Boolean,"CLASH_GROUP");
         if(Boolean.TRUE.equals(group.opt("include-all-providers"))){
@@ -545,7 +576,7 @@ final class TestProfiles {
             }
         }
         require(!names.isEmpty(),"CLASH_GROUP");
-        return new Selector(name,description,names,choices);
+        return new Selector(name,description,names,choices,exactSelectorDefault(group,"default-selected",names));
     }
     /** A simple sing-box final selector is a single publication. Only
      * independent, exactly represented VLESS TCP leaves are admitted here.
@@ -582,7 +613,7 @@ final class TestProfiles {
         return new Selector(name,description,names,choices);
     }
     static Selector restoreSelector(JSONObject data)throws Exception{
-        require(onlyKeys(data,"name","description","members")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
+        require(onlyKeys(data,"name","description","members","default")&&data.opt("name") instanceof String&&data.opt("description") instanceof String,"CLASH_GROUP");
         String name=data.getString("name"),description=data.getString("description");JSONArray members=data.getJSONArray("members");
         require(safeSelectName(name)&&members.length()>=2&&members.length()<=32,"CLASH_GROUP");
         ArrayList<String> names=new ArrayList<>();ArrayList<Profile> choices=new ArrayList<>();Set<String> seen=new HashSet<>();
@@ -593,7 +624,7 @@ final class TestProfiles {
             // Outbound is revalidated by the same strict independent group path.
             choices.add(selectedClashMember(name,description,row.getJSONObject("outbound")));names.add(ref);
         }
-        return new Selector(name,description,names,choices);
+        return new Selector(name,description,names,choices,exactSelectorDefault(data,"default",names));
     }
     private static void parseClashSections(JSONObject obj,Result result)throws Exception{
         parseClashSections(obj,result,null,false);
@@ -618,7 +649,7 @@ final class TestProfiles {
                             ?nestedClashSelect(group,index,obj.optJSONObject("proxy-providers"),resolved,policyFree):clashSelect(group,index);
                         if(selector.names.size()>1)require(result.selectorMembers+selector.names.size()<=MAX_ROWS,"CLASH_GROUP");
                         if(selector.names.size()==1)result.accept(selector.choices.get(0));
-                        else result.acceptSelector(selector,-1);
+                        else result.acceptPublishedSelector(selector);
                     }
                     catch(Exception rejected){result.skip("group","CLASH_GROUP",jsonName(group),jsonDescription(group));}
                 }

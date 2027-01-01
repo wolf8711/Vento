@@ -296,7 +296,7 @@ threading.Thread(target=decoy.serve_forever,daemon=True).start()
 (root/"server.json").write_text(json.dumps(server))
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b"): self.send_error(404); return
+        if self.path not in ("/check","/clash-select-a","/clash-select-b","/clash-select-dead","/clash-multi-a","/clash-multi-b","/clash-refresh-b1","/clash-refresh-b2","/clash-scheduled-b","/sing-select-fixed","/sing-select-a","/sing-select-b","/sing-select-denied","/nested-select-fixed","/nested-select-b","/nested-select-b-refresh","/nested-select-dead","/nested-inline-fixed","/nested-inline-b","/nested-inline-all-b","/nested-inline-default-b","/nested-inline-default-user-a"): self.send_error(404); return
         body=b"VENTO_XRAY_FIXTURE_OK"
         self.send_response(200); self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
 def dns_response(packet,transport):

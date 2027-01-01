@@ -3381,6 +3381,24 @@ public final class UserAppInstrumentation extends Instrumentation {
                 remoteLeaves.put("a",TestProfiles.nestedClashLeaf(vless(19522,"type=tcp&security=none","Remote%20A")));
                 TestProfiles.Result remoteRows=TestProfiles.nestedClashPlan(remoteAll).resolve(remoteLeaves);
                 require(remoteRows.rows.get(0).selector.names.equals(java.util.Arrays.asList("Remote A","Remote Z")),"All remote provider name sorting");
+                String defaultYaml=yaml.replace("use: [b, a]","use: [b, a], default-selected: Inline B");
+                TestProfiles.Result defaultResult=TestProfiles.parse(defaultYaml);
+                TestProfiles.Row publishedDefault=defaultResult.rows.get(1);
+                require("default".equals(publishedDefault.choiceOrigin)&&publishedDefault.memberIndex==0&&publishedDefault.profile.outbound.getJSONObject("settings").getInt("port")==19522,"Exact provider default");
+                TestProfiles.Result changedDefault=TestProfiles.parse(defaultYaml.replace("default-selected: Inline B","default-selected: Inline A"));
+                require(changedDefault.preserveChoices(defaultResult).rows.get(1).memberIndex==1,"Prior provider default treated as explicit choice");
+                TestProfiles.Result explicit=defaultResult.withChoice(1,0);
+                TestProfiles.Row retained=changedDefault.preserveChoices(explicit).rows.get(1);
+                require("user".equals(retained.choiceOrigin)&&retained.memberIndex==0,"Exact explicit same-member choice lost");
+                TestProfiles.Result changedEndpoint=TestProfiles.parse(defaultYaml.replace("default-selected: Inline B","default-selected: Inline A").replace("port: 19522","port: 19524"));
+                TestProfiles.Result pending=changedEndpoint.preserveChoices(explicit);
+                require("pending".equals(pending.rows.get(1).choiceOrigin)&&pending.rows.get(1).profile==null&&changedEndpoint.preserveChoices(pending).rows.get(1).profile==null,"Stale explicit choice silently fell back");
+                for(String invalidDefault:new String[]{"Missing","DIRECT","Inline Manual","true","''","[Inline B]"}){
+                    TestProfiles.Row invalid=TestProfiles.parse(defaultYaml.replace("default-selected: Inline B","default-selected: "+invalidDefault)).rows.get(1);
+                    require(invalid.selector==null&&invalid.profile==null,"Invalid default admitted");
+                }
+                TestProfiles.Result remoteDefault=TestProfiles.nestedClashPlan(remoteAll.replace("use: [z]","use: [z], default-selected: Remote A")).resolve(remoteLeaves);
+                require("default".equals(remoteDefault.rows.get(0).choiceOrigin)&&remoteDefault.rows.get(0).memberIndex==0,"Remote default exact source");
                 int before=groups();
                 try{
                     paste(yaml);
@@ -3415,7 +3433,26 @@ public final class UserAppInstrumentation extends Instrumentation {
                     require(saved.result.rows.get(1).memberIndex==1&&saved.result.rows.get(1).profile.outbound.getJSONObject("settings").getInt("port")==19522,"All-provider persisted wrong member");
                     clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"All-provider TUN");
                     http("198.18.0.1","10.78.0.2","/nested-inline-all-b");stopped();
-                    report.append("XRAY_INLINE_SELECT_PASS formats=4 blocked="+blocked+" fixed=1 manual=1 all_providers=1 exact_tun=3\n");
+                    runOnMainSync(()->ui.deleteAt(before));
+                    waitFor(()->groups()==before&&importReady(),"Remove all-provider group before default");
+                    paste(defaultYaml);waitFor(()->groups()==before+1&&count()==7&&importReady(),"Provider default paste inventory");
+                    saved=TestSubscriptions.load(getTargetContext()).get(before);
+                    require("default".equals(saved.result.rows.get(1).choiceOrigin)&&saved.result.rows.get(1).memberIndex==0,"Default origin persistence");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Provider default TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-inline-default-b");stopped();
+                    runOnMainSync(()->{
+                        ListView list=ui.findViewById(TestActivity.PROFILES_ID);
+                        require(list.performItemClick(null,1,1),"Default group click");
+                        AlertDialog dialog=ui.selectorForFixture();require(dialog!=null&&dialog.isShowing(),"Default group dialog");
+                        require(dialog.getListView().performItemClick(null,1,1),"Override default member click");
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+                    });
+                    waitFor(()->importReady()&&ui.selectedProfileIndex()==1,"Explicit default override persisted");
+                    saved=TestSubscriptions.load(getTargetContext()).get(before);
+                    require("user".equals(saved.result.rows.get(1).choiceOrigin)&&saved.result.rows.get(1).memberIndex==1,"Explicit default override origin");
+                    clickConnect(1);waitFor(()->TestVpnService.active&&!TestVpnService.busy,"Explicit default override TUN");
+                    http("198.18.0.1","10.78.0.2","/nested-inline-default-user-a");stopped();
+                    report.append("XRAY_INLINE_SELECT_PASS formats=4 blocked="+blocked+" fixed=1 manual=1 all_providers=1 default=1 override=1 exact_tun=5\n");
                 }finally{
                     stopped();if(groups()>before){runOnMainSync(()->ui.deleteAt(before));waitFor(()->groups()==before&&importReady(),"Remove inline fixture");}
                 }
