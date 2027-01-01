@@ -48,8 +48,20 @@ class VpnReleaseSmokeTest {
     @Test fun failedStateDoesNotBlockRealNativeUrlTest() = exerciseProbe(null)
     @Test fun proxyGetTraversesSelectedOutbound() = exerciseProbe("GET")
     @Test fun proxyHeadTraversesSelectedOutbound() = exerciseProbe("HEAD")
-    @Test fun icmpEchoMeasuresLoopback() {
-        assertTrue(VentoProbeSession.icmpDelay(InetAddress.getByName("127.0.0.1"), null, 1500) > 0)
+    // Production ICMP requires an explicit physical Network; the old
+    // unbound loopback smoke test no longer exercises a supported path.
+    // The exact native-provider runtime fixture separately requires a real
+    // positive network-bound echo at its controlled emulator endpoint.
+    @Test fun icmpEchoRejectsUnboundAndCancelledRequests() {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+        val address = InetAddress.getByName("127.0.0.1")
+        val missing = PhysicalIcmpEcho.measure(cm, null, address, 1500) { true }
+        assertEquals(PhysicalIcmpEcho.Status.CANCELLED, missing.status)
+        assertEquals(0, missing.ms)
+        val physical = AndroidDefaultNetworkMonitor.findPhysicalNetwork(app)
+        val cancelled = PhysicalIcmpEcho.measure(cm, physical, address, 1500) { false }
+        assertEquals(PhysicalIcmpEcho.Status.CANCELLED, cancelled.status)
+        assertEquals(0, cancelled.ms)
     }
 
     private fun exerciseProbe(method: String?) {
