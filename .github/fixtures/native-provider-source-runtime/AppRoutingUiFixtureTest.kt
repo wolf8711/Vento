@@ -229,8 +229,16 @@ class AppRoutingUiFixtureTest {
             assertEquals(newer, store.load())
             assertFalse(store.replaceIfCurrent(saved, restored))
             assertEquals(newer, store.load())
+            // The previous API 36 run lost the active app window during the
+            // final hardware-back/scroll sequence. Establish the visible draft
+            // cancellation and use the fixed in-app navigation control here.
+            // Earlier cycles still exercise actual hardware Back.
+            visible("Изменения отменены.")
+            assertEquals(app.packageName, device.currentPackageName)
             store.save(AppRoutingSettings())
-            device.pressBack()
+            click(By.desc("Назад"))
+            assertTrue("In-app back did not return to Vento", device.wait(Until.hasObject(By.pkg(app.packageName)), 7500L))
+            Log.i("AppRoutingUiFixture", "ROUTING_DRAFT_IN_APP_BACK_VISIBLE")
             enterRouting(normal)
             routingControl("Белый список")
             assertFalse(routingControl("Сохранить правила", click = false))
