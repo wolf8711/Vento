@@ -101,7 +101,8 @@ int main() {
     DWORD recvTimeout=100; setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&recvTimeout),sizeof(recvTimeout));
     auto suffix=std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+".fixture.test.";
     const std::string exact="answer-"+suffix, held="held-"+suffix;
-    std::atomic<bool> stop{false};
+    std::atomic<bool> stop{false}, lateDispatchStarted{false};
+    std::atomic<int> latePortUnreachable{0};
     std::atomic<int> exactCount{0}, heldCount{0}, unexpected{0};
     HANDLE heldSeen=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     if(!heldSeen) fail("held event");
@@ -113,9 +114,17 @@ int main() {
             sockaddr_in peer{};int peerlen=sizeof(peer);
             int n=recvfrom(s,reinterpret_cast<char*>(data),sizeof(data),0,reinterpret_cast<sockaddr*>(&peer),&peerlen);
             if(n==SOCKET_ERROR) {
-                if(WSAGetLastError()==WSAETIMEDOUT) continue;
+                const int error=WSAGetLastError();
+                if(error==WSAETIMEDOUT) continue;
+                // A deliberately late UDP reply to a retired query can elicit
+                // ICMP port unreachable (Winsock reports WSAECONNRESET on recvfrom).
+                // Do not ignore any reset prior to verified retirement/late send.
+                if(error==WSAECONNRESET && lateDispatchStarted && ++latePortUnreachable==1) {
+                    std::printf("DNS_WITNESS late_udp_port_unreachable=1\n"); std::fflush(stdout);
+                    continue;
+                }
                 if(stop) break;
-                fail("recvfrom",WSAGetLastError());
+                fail("recvfrom",error);
             }
             if(peer.sin_addr.s_addr!=htonl(INADDR_LOOPBACK)) {++unexpected; continue;}
             int end=0; auto name=readQuestion(data,n,end);
@@ -165,13 +174,15 @@ int main() {
     if(b.result.QueryStatus==ERROR_SUCCESS || b.result.pQueryRecords || b.callbacks!=1) fail("cancel returned answer",b.result.QueryStatus);
     auto elapsed=GetTickCount64()-started;
     if(elapsed>3000) fail("cancel callback slow",static_cast<unsigned long>(elapsed));
+    std::printf("DNS_RETIRE_CONFIRMED status=%lu callback=%d elapsed_ms=%llu\n", b.result.QueryStatus,b.callbacks.load(),static_cast<unsigned long long>(elapsed)); std::fflush(stdout);
+    lateDispatchStarted=true;
     if(late.empty() || sendto(s,reinterpret_cast<const char*>(late.data()),static_cast<int>(late.size()),0,
                              reinterpret_cast<sockaddr*>(&latePeer),sizeof(latePeer))!=static_cast<int>(late.size())) fail("late reply dispatch");
     Sleep(200);
     stop=true; witness.join(); closesocket(s); CloseHandle(heldSeen); WSACleanup();
     if(b.callbacks!=1 || b.result.pQueryRecords || unexpected || heldCount!=1 || exactCount!=1) fail("late or extra observation");
-    std::printf("WINDOWS_DNS_CANCEL_PASS held=%d callback=%d cancelled_status=%lu elapsed_ms=%llu late_answer_rejected=1 unexpected=%d\n",
-                heldCount.load(),b.callbacks.load(),b.result.QueryStatus,static_cast<unsigned long long>(elapsed),unexpected.load());
+    std::printf("WINDOWS_DNS_CANCEL_PASS held=%d callback=%d cancelled_status=%lu elapsed_ms=%llu late_answer_rejected=1 unexpected=%d late_port_unreachable=%d\n",
+                heldCount.load(),b.callbacks.load(),b.result.QueryStatus,static_cast<unsigned long long>(elapsed),unexpected.load(),latePortUnreachable.load());
     std::printf("WINDOWS_DNS_SCOPED_FIXTURE_PASS exact=1 cancelled=1 late=1 observed_local_queries=2 settings_changed=0 explicit_server_only=1 interface_binding_proven=0\n");
     return 0;
 }
