@@ -259,4 +259,84 @@ class SourcePingUiFixtureTest {
             old.forEach { (prefs, snapshot) -> restore(prefs,snapshot) }
         }
     }
+    /** Check actual Home and actual sockets, not fake endpoint timings.
+     * 250 distinct identities share each port; the other source must not be touched. */
+    @Test fun largeSourceTcpScanDoesNotDuplicateSocketsOrLoseRows() {
+        assertTrue(Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"))
+        assertEquals("isolated-disposable", InstrumentationRegistry.getArguments().getString("fixture"))
+        assertTrue(noVpn())
+        val sources = prefs("vento_subscriptions")
+        val storedProfiles = prefs("vento_profiles")
+        val pings = prefs("vento_server_ping")
+        val layout = prefs("vento_home_layout")
+        val navigation = prefs("vento_navigation")
+        val old = listOf(sources, storedProfiles, pings, layout, navigation).associateWith { it.all.toMap() }
+        val a = "https://fixture.invalid/ping-large-a"
+        val b = "https://fixture.invalid/ping-large-b"
+        val ka = SubscriptionKey.stable(a)
+        val kb = SubscriptionKey.stable(b)
+        val prefA = "source_ping_method_$ka"
+        val prefB = "source_ping_method_$kb"
+        var activity: Activity? = null
+        try {
+            val ids = SourcePingLargeFixtureBridge.seed(app)
+            val group = ids.take(500)
+            val sibling = ids.last()
+            assertEquals(501, ids.toSet().size)
+            assertTrue(sources.edit().putStringSet("urls",setOf(a,b))
+                .putString("title_$ka","Large Ping A").putString("custom_title_$ka","Large Ping A")
+                .putString("title_$kb","Large Ping B").putString("custom_title_$kb","Large Ping B")
+                .putStringSet("profiles_$ka",group.toSet()).putStringSet("profiles_$kb",setOf(sibling))
+                .putBoolean("auto_refresh_$ka",false).putBoolean("auto_refresh_$kb",false)
+                .remove("initial_ping_pending_$ka").remove("initial_ping_pending_$kb")
+                .putString(prefA,"tcp").remove(prefB).remove("home_expanded_subscription")
+                .putBoolean("home_all_subscriptions_collapsed",true)
+                .putBoolean(SubscriptionAutoRefresh.LAUNCH_ENABLED,false).commit())
+            val clearPing = pings.edit().putString("ping_method","proxy_head")
+                .putBoolean("auto_ping_enabled",false).putBoolean("ping_on_import",false)
+            ids.forEach { id ->
+                clearPing.remove(id).remove("${id}:checked_at").remove("${id}:list:proxy_head")
+            }
+            assertTrue(clearPing.commit())
+            assertTrue(layout.edit().putInt("home_servers",0).putBoolean("separate_subscription_scroll",false).commit())
+            activity = openHome()
+            val started = SystemClock.elapsedRealtime()
+            sourceControl("Large Ping A","Проверить пинг этой подписки")
+            waitFor("500 exact positive alias results",30000L) {
+                val snapshot = pings.all
+                group.all { id ->
+                    (snapshot[id] as? String)?.let { it.endsWith(" · TCP") &&
+                        (it.substringBefore(' ').toLongOrNull() ?: 0L) > 0L } == true
+                }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - started
+            val checked = pings.all
+            val measured = group.associateWith { checked[it] as String }
+            assertTrue(group.all { (checked["${it}:checked_at"] as? Long ?: 0L) > 0L })
+            assertEquals(1,group.filterIndexed { idx, _ -> idx % 2 == 0 }.map { measured[it] }.toSet().size)
+            assertEquals(1,group.filterIndexed { idx, _ -> idx % 2 == 1 }.map { measured[it] }.toSet().size)
+            assertNull(checked[sibling])
+            assertTrue(ids.none { checked.containsKey("${it}:list:proxy_head") })
+            assertEquals("proxy_head",pings.getString("ping_method",null))
+            assertEquals("tcp",sources.getString(prefA,null))
+            assertFalse(sources.contains(prefB))
+            assertTrue(noVpn())
+            close(requireNotNull(activity))
+            activity = null
+            activity = openHome()
+            // Ensure the actual reopened source is visible, without re-pinging.
+            openMethod("Large Ping A")
+            click("Отмена")
+            val restored = pings.all
+            assertTrue(group.all { restored[it] == measured[it] && restored["${it}:checked_at"] == checked["${it}:checked_at"] })
+            assertNull(restored[sibling])
+            assertTrue(noVpn())
+            Log.i("SourcePingUiFixture","SOURCE_LARGE_PING_UI_PASS rows=500 endpoints=2 sibling=0 persisted=1 global_unchanged=1 vpn_started=0 elapsed_ms=$elapsed")
+        } finally {
+            activity?.let { close(it) }
+            old.forEach { (prefs,snapshot) -> restore(prefs,snapshot) }
+        }
+    }
+
 }
+

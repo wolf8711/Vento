@@ -281,12 +281,13 @@ class SourcePingWitness(socketserver.BaseRequestHandler):
     def handle(self):
         log(kind="source_ping_tcp",leaf=self.server.leaf)
 servers=[]
-for port,handler,leaf in [(38098,SourcePingWitness,"A"),(38099,SourcePingWitness,"B"),(38083,SplitSocks,"PROXY"),(38097,SplitDirect,"DIRECT"),(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
+for port,handler,leaf in [(38098,SourcePingWitness,"A"),(38099,SourcePingWitness,"B"),(38100,SourcePingWitness,"LARGE_A1"),(38101,SourcePingWitness,"LARGE_A2"),(38102,SourcePingWitness,"LARGE_B"),(38083,SplitSocks,"PROXY"),(38097,SplitDirect,"DIRECT"),(38090,Origin,"DIRECT"),(38091,Origin,"DIRECT"),(38092,Origin,"A"),(38093,Origin,"B"),(38094,Origin,"REFRESH"),(38081,Socks,"A"),(38082,Socks,"B")]:
     s=Server(("127.0.0.1",port),handler);s.leaf=leaf;servers.append(s)
     threading.Thread(target=s.serve_forever,daemon=True).start()
 direct_udp=UdpServer(("127.0.0.1",38095),DirectUdp);servers.append(direct_udp)
 threading.Thread(target=direct_udp.serve_forever,daemon=True).start()
 print("READY",flush=True)
 threading.Event().wait()
+
 
 

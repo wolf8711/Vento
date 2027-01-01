@@ -329,17 +329,20 @@ jobs:
           grep -F 'ROUTING_CORRUPT_UI_PASS cancel=1 persisted=1 reset=1 restored=1 unrelated=1 vpn_started=0' "$fix/routing-ui-log.txt"
           grep -F 'ROUTING_DRAFT_UI_PASS edit_deferred=1 saved=1 stale_ui=1 stale_store=1 cancel=1 empty_include=1 unrelated=1 vpn_started=0' "$fix/routing-ui-log.txt"
           # Real Home per-source method dialog and independently observed TCP target.
-          timeout 240 adb shell am instrument -w -r -e class com.vento.vpn.platform.SourcePingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/source-ping-ui-instrument.txt"
+          timeout 360 adb shell am instrument -w -r -e class com.vento.vpn.platform.SourcePingUiFixtureTest -e fixture isolated-disposable com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/source-ping-ui-instrument.txt"
           adb logcat -d -s SourcePingUiFixture:I > "$fix/source-ping-ui-log.txt"
-          grep -Fx 'OK (1 test)' "$fix/source-ping-ui-instrument.txt"
+          grep -Fx 'OK (2 tests)' "$fix/source-ping-ui-instrument.txt"
           grep -F 'SOURCE_PING_UI_PASS cancel=1 persisted=1 stale=1 global_unchanged=1 peer_a=1 peer_b=0 vpn_started=0' "$fix/source-ping-ui-log.txt"
           grep -F 'SOURCE_ICMP_UI_PASS exact=1 method_isolation=1 persisted=1 no_binding_rejected=1 cancelled_rejected=1 vpn_started=0' "$fix/source-ping-ui-log.txt"
+          grep -F 'SOURCE_LARGE_PING_UI_PASS rows=500 endpoints=2 sibling=0 persisted=1 global_unchanged=1 vpn_started=0' "$fix/source-ping-ui-log.txt"
           python - "$fix/peer.jsonl" <<'PY_PING'
           import json, sys
+          from collections import Counter
           records = [json.loads(line) for line in open(sys.argv[1])]
           leaves = [r["leaf"] for r in records if r.get("kind") == "source_ping_tcp"]
-          assert leaves == ["A"], leaves
+          assert Counter(leaves) == Counter({"A":1,"LARGE_A1":1,"LARGE_A2":1}), leaves
           print("SOURCE_PING_HOST_PASS exact_a=1 exact_b=0")
+          print("SOURCE_LARGE_PING_HOST_PASS endpoints=2 sibling=0 exact_once=1")
           PY_PING
       - uses: actions/upload-artifact@v7
         if: always()
@@ -351,5 +354,6 @@ jobs:
             ${{ runner.temp }}/provider-runtime-evidence/*.log
           if-no-files-found: warn
           retention-days: 7
+
 
 

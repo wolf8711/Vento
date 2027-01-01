@@ -8,6 +8,29 @@ platform=root/"java/com/vento/vpn/platform"
 # The instrumentation APK is compiled separately from the optimized target APK.
 # Put WorkManager calls in a fixture-only target-side bridge, so R8 can optimize
 # WorkManager normally without breaking an external Kotlin Companion reference.
+# Batch-save 500 distinct aliases only in the isolated target fixture.
+# Use the actual parser and encrypted store without exposing extra product APIs.
+(platform/"SourcePingLargeFixtureBridge.kt").write_text("""package com.vento.vpn.platform
+import android.content.Context
+import com.vento.vpn.core.profile.VpnProfileStore
+import com.vento.vpn.core.profile.VpnShareLinkParser
+object SourcePingLargeFixtureBridge {
+    fun seed(context: Context): List<String> {
+        val store = VpnProfileStore(context)
+        val links = (1..501).map { n ->
+            val port = if (n == 501) 38102 else if (n % 2 == 1) 38100 else 38101
+            val uuid = "ab123456-1111-4444-8111-" + n.toString().padStart(12, '0')
+            "vless://$uuid@10.0.2.2:$port?encryption=none&security=none&type=tcp#Large-Ping-$n"
+        }
+        val parsed = links.map { it to VpnShareLinkParser.parse(it) }
+        val ids = parsed.map { it.second.identity }
+        check(ids.toSet().size == 501)
+        check(store.saveAll(parsed) == 501)
+        check(store.profiles().map { it.identity }.toSet().containsAll(ids))
+        return ids
+    }
+}
+""")
 (platform/"ScheduledWarningFixtureBridge.kt").write_text("""package com.vento.vpn.platform
 import android.content.Context
 import android.os.SystemClock
@@ -483,6 +506,7 @@ with p.open("a") as f:f.write("""
 -keep class com.vento.vpn.platform.SubscriptionWarningWorker { *; }
 -keep class com.vento.vpn.platform.ScheduledWarningFixtureBridge { *; }
 -keep class com.vento.vpn.platform.LaunchRefreshFixtureBridge { *; }
+-keep class com.vento.vpn.platform.SourcePingLargeFixtureBridge { *; }
 -keep class com.vento.vpn.platform.SubscriptionRefreshPermit** { *; }
 -keep class com.vento.vpn.platform.SubscriptionNetworkBinding** { *; }
 -keep class com.vento.vpn.core.profile.SubscriptionHttpBinding** { *; }
