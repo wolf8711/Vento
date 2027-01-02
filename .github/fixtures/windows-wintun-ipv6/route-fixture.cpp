@@ -74,12 +74,13 @@ struct Api {
 };
 struct Tun {
   Api& api;WINTUN_ADAPTER_HANDLE adapter=nullptr;WINTUN_SESSION_HANDLE session=nullptr;
-  NET_LUID luid{};MIB_UNICASTIPADDRESS_ROW addr{};MIB_IPFORWARD_ROW2 route{};
+  NET_LUID luid{};GUID guid{};MIB_UNICASTIPADDRESS_ROW addr{};MIB_IPFORWARD_ROW2 route{};
   bool addrAdded=false,routeAdded=false;unsigned seen=0;
   Tun(Api& a):api(a){}
   void init(const std::wstring& name,UINT16 local,ULONG metric){
     adapter=api.create(name.c_str(),L"VentoRouteQA6",nullptr);check(adapter!=nullptr,"WintunCreateAdapter",GetLastError());
     api.luid(adapter,&luid);check(luid.Value!=0,"adapter LUID");
+    ok(ConvertInterfaceLuidToGuid(&luid,&guid),"adapter GUID");
     session=api.start(adapter,0x400000);check(session!=nullptr,"WintunStartSession",GetLastError());
     InitializeUnicastIpAddressEntry(&addr);addr.InterfaceLuid=luid;addr.Address=ipv6(local);
     addr.OnLinkPrefixLength=128;addr.DadState=IpDadStatePreferred;
@@ -94,10 +95,55 @@ struct Tun {
   }
   void addRoute(){check(!routeAdded,"duplicate route");ok(CreateIpForwardEntry2(&route),"CreateIpForwardEntry2");routeAdded=true;}
   void removeRoute(){check(routeAdded,"missing route");ok(DeleteIpForwardEntry2(&route),"DeleteIpForwardEntry2");routeAdded=false;}
+  void removeAddress(){check(addrAdded,"missing address");ok(DeleteUnicastIpAddressEntry(&addr),"DeleteUnicastIpAddressEntry");addrAdded=false;}
+  void closeAdapter(){check(!routeAdded&&!addrAdded,"close before owned rows retired");
+    if(session){api.end(session);session=nullptr;}if(adapter){api.close(adapter);adapter=nullptr;}}
   ~Tun(){if(routeAdded)std::printf("CLEAN route=%lu\n",DeleteIpForwardEntry2(&route));
     if(addrAdded)std::printf("CLEAN address=%lu\n",DeleteUnicastIpAddressEntry(&addr));
     if(session)api.end(session);if(adapter)api.close(adapter);}
 };
+struct OwnedRows {
+  bool adapter=false,route=false,address=false;
+  bool absent()const{return !adapter&&!route&&!address;}
+};
+// Successful table enumeration is required: errors never imply absence.
+static OwnedRows ownedRows(const Tun& tun){
+  OwnedRows r;bool mismatch=false;
+  PMIB_IF_TABLE2 it=nullptr;ok(GetIfTable2(&it),"owned interface table");
+  check(it!=nullptr,"owned interface table pointer");
+  for(ULONG i=0;i<it->NumEntries;i++){
+    const auto& row=it->Table[i];
+    bool luid=row.InterfaceLuid.Value==tun.luid.Value;
+    bool guid=std::memcmp(&row.InterfaceGuid,&tun.guid,sizeof(GUID))==0;
+    if(luid!=guid)mismatch=true;
+    if(luid&&guid)r.adapter=true;
+  }
+  FreeMibTable(it);check(!mismatch,"owned interface identity mismatch");
+  PMIB_IPFORWARD_TABLE2 rt=nullptr;ok(GetIpForwardTable2(AF_INET6,&rt),"owned route table");
+  check(rt!=nullptr,"owned route table pointer");
+  for(ULONG i=0;i<rt->NumEntries;i++){
+    const auto& row=rt->Table[i];
+    if(row.InterfaceLuid.Value==tun.luid.Value&&
+       row.DestinationPrefix.Prefix.si_family==AF_INET6&&row.NextHop.si_family==AF_INET6&&
+       row.DestinationPrefix.PrefixLength==tun.route.DestinationPrefix.PrefixLength&&
+       same6(row.DestinationPrefix.Prefix.Ipv6.sin6_addr,tun.route.DestinationPrefix.Prefix.Ipv6.sin6_addr)&&
+       row.DestinationPrefix.Prefix.Ipv6.sin6_scope_id==tun.route.DestinationPrefix.Prefix.Ipv6.sin6_scope_id&&
+       same6(row.NextHop.Ipv6.sin6_addr,tun.route.NextHop.Ipv6.sin6_addr)&&
+       row.NextHop.Ipv6.sin6_scope_id==tun.route.NextHop.Ipv6.sin6_scope_id)r.route=true;
+  }
+  FreeMibTable(rt);
+  PMIB_UNICASTIPADDRESS_TABLE at=nullptr;ok(GetUnicastIpAddressTable(AF_INET6,&at),"owned address table");
+  check(at!=nullptr,"owned address table pointer");
+  for(ULONG i=0;i<at->NumEntries;i++){
+    const auto& row=at->Table[i];
+    if(row.InterfaceLuid.Value==tun.luid.Value&&row.Address.si_family==AF_INET6&&
+       same6(row.Address.Ipv6.sin6_addr,tun.addr.Address.Ipv6.sin6_addr)&&
+       row.Address.Ipv6.sin6_scope_id==tun.addr.Address.Ipv6.sin6_scope_id&&
+       row.OnLinkPrefixLength==tun.addr.OnLinkPrefixLength)r.address=true;
+  }
+  FreeMibTable(at);
+  return r;
+}
 static void best(const Tun& expected){
   SOCKADDR_INET dest=ipv6(remoteTail),source{};MIB_IPFORWARD_ROW2 route{};
   ok(GetBestRoute2(nullptr,0,nullptr,&dest,0,&route,&source),"GetBestRoute2");
@@ -114,6 +160,7 @@ static USHORT ipChecksum(const BYTE* p,size_t n){
   while(sum>>16)sum=(sum&0xffff)+(sum>>16);return USHORT(~sum);
 }
 static void drain(Tun& tun,const std::string& nonce,bool echo){
+  if(!tun.session)return;
   for(;;){
     DWORD size=0;BYTE* raw=tun.api.receive(tun.session,&size);
     if(!raw){DWORD e=GetLastError();check(e==ERROR_NO_MORE_ITEMS,"WintunReceivePacket",e);return;}
@@ -518,6 +565,26 @@ int wmain(int argc,wchar_t**argv){
     probe("persistent worker restart restores TUN",appA,out,a,b,a,&a,&p.witness);
     permit.kill(p);p.off();a.removeRoute();
     probe("persistent OFF restores decoy",appA,out,a,b,b,&b,nullptr);
+    a.addRoute();Guard retirement;retirement.add(appA,a);
+    auto owned=ownedRows(a);
+    check(owned.adapter&&owned.route&&owned.address,"owned rows positive readback");
+    probe("retirement positive TUN",appA,out,a,b,a,&a,&retirement);
+    a.removeRoute();owned=ownedRows(a);
+    check(owned.adapter&&!owned.route&&owned.address&&!owned.absent(),"partial route retirement");
+    probe("retirement partial route blocks decoy",appA,out,a,b,b,nullptr,&retirement);
+    probe("retirement partial route B unaffected",appB,out,a,b,b,&b,&retirement);
+    a.removeAddress();owned=ownedRows(a);
+    check(owned.adapter&&!owned.route&&!owned.address&&!owned.absent(),"partial address retirement");
+    probe("retirement partial address blocks decoy",appA,out,a,b,b,nullptr,&retirement);
+    a.closeAdapter();
+    bool retired=false;
+    for(int i=0;i<80;i++){owned=ownedRows(a);if(owned.absent()){retired=true;break;}Sleep(100);}
+    check(retired,"owned interface/route/address not absent");
+    probe("retirement missing adapter blocks decoy",appA,out,a,b,b,nullptr,&retirement);
+    probe("retirement missing adapter B unaffected",appB,out,a,b,b,&b,&retirement);
+    retirement.stop();
+    probe("retirement OFF restores decoy",appA,out,a,b,b,&b,nullptr);
+    std::puts("NATIVE_OWNED_RETIREMENT_PASS exact_positive=1 partial_held=1 adapter_absent=1 route_absent=1 address_absent=1 scoped_guard_held=1 off_restored=1");
     b.removeRoute();
     if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
       check(existing.DestinationPrefix.PrefixLength<128,"test route remains");
