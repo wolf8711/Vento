@@ -30,6 +30,8 @@ type ventoQALifecycle struct {
 	once                     sync.Once
 	closeErr                 error
 	closeSeen                bool
+	// Test-only, immutable before activation: holds the real instance after New.
+	beforePublish func()
 }
 
 // This intentionally narrow fixture validates an immutable subset. It does

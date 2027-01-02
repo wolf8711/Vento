@@ -289,3 +289,117 @@ func TestVentoQADaemonUnscopedAndImmutable(t *testing.T) {
 	}
 	fmt.Println("VENTO_QA_DAEMON_PASS immutable_plan=1 denied_payload=0 unscoped_reload=1 unscoped_http204=1")
 }
+
+// Hold an actual built instance, not a stand-in, before upstream can publish or start it.
+func TestVentoQADaemonHeldStartupRetirement(t *testing.T) {
+	for _, mode := range []string{"request", "parent", "explicit-close"} {
+		t.Run(mode, func(t *testing.T) {
+			var hits atomic.Int32
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(204) }))
+			defer origin.Close()
+			sibling := ventoQANewDaemon(t, ventoQADaemonConfig)
+			if err := sibling.StartOrReloadService(context.Background(), ventoQADaemonConfig, nil); err != nil {
+				t.Fatal(err)
+			}
+			siblingInstance := sibling.Instance()
+			parent, parentCancel := context.WithCancel(context.Background())
+			defer parentCancel()
+			request, requestCancel := context.WithCancel(context.Background())
+			defer requestCancel()
+			s, err := newVentoQAScopedService(ventoQADaemonOptions(t, parent), ventoQADaemonPlan(ventoQADaemonConfig))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			var released atomic.Bool
+			unblock := func() {
+				if released.CompareAndSwap(false, true) {
+					close(release)
+				}
+			}
+			defer s.Close()
+			defer unblock()
+			s.ventoQA.beforePublish = func() { close(entered); <-release }
+			result := make(chan error, 1)
+			go func() { result <- s.StartOrReloadService(request, ventoQADaemonConfig, nil) }()
+			select {
+			case <-entered:
+			case <-time.After(4 * time.Second):
+				t.Fatal("actual instance creation did not reach hold")
+			}
+			if s.Instance() != nil {
+				t.Fatal("held instance already published")
+			}
+			if err := s.StartOrReloadService(context.Background(), ventoQADaemonConfig, nil); !errors.Is(err, errVentoQALifecycle) {
+				t.Fatal("concurrent activation accepted", err)
+			}
+			if err := s.CheckConfig(context.Background(), ventoQADaemonConfig); !errors.Is(err, errVentoQALifecycle) {
+				t.Fatal("duplicate creation allowed", err)
+			}
+			if s.ventoQA.owner.Err() != nil {
+				t.Fatal("duplicate activation retired active owner")
+			}
+			var closeResult chan error
+			switch mode {
+			case "request":
+				requestCancel()
+			case "parent":
+				parentCancel()
+			case "explicit-close":
+				closeResult = make(chan error, 1)
+				go func() { closeResult <- s.CloseService() }()
+			}
+			select {
+			case <-s.ventoQA.owner.Done():
+			case <-time.After(4 * time.Second):
+				t.Fatal("owner not cancelled")
+			}
+			// Explicit Close must join actual held creation, not return prematurely.
+			if closeResult != nil {
+				select {
+				case err := <-closeResult:
+					t.Fatal("close returned before held instance was closed", err)
+				default:
+				}
+			}
+			if _, err := adapter.VentoQABindIngress(s.ctx, context.Background()); !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+				t.Fatal("retired owner accepted ingress", err)
+			}
+			unblock()
+			select {
+			case err := <-result:
+				if !errors.Is(err, errVentoQALifecycle) {
+					t.Fatal("cancelled start succeeded or had wrong result", err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("startup not joined")
+			}
+			if closeResult != nil {
+				select {
+				case err := <-closeResult:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(4 * time.Second):
+					t.Fatal("explicit close not joined")
+				}
+			}
+			seen, closeErr := s.ventoQA.recordedClose()
+			if !seen || closeErr != nil || s.Instance() != nil {
+				t.Fatal("no actual clean close witness", seen, closeErr)
+			}
+			if err := s.StartOrReloadService(context.Background(), ventoQADaemonConfig, nil); !errors.Is(err, errVentoQALifecycle) {
+				t.Fatal("retired service reused", err)
+			}
+			if hits.Load() != 0 {
+				t.Fatal("unexpected payload before sibling check")
+			}
+			flow, _ := ventoQADaemonHTTP(t, siblingInstance, context.Background(), origin.Listener.Addr().String(), true)
+			flow.Close()
+			if sibling.Instance() != siblingInstance || hits.Load() != 1 {
+				t.Fatal("sibling connection failed")
+			}
+			fmt.Printf("VENTO_QA_DAEMON_HELD_PASS mode=%s late_closed=1 no_publish=1 second_denied=1 check_denied=1 sibling204=1 denied_payload=0\n", mode)
+		})
+	}
+}

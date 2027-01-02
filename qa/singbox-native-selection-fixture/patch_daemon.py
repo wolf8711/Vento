@@ -17,7 +17,7 @@ old='\t\t_ = instance.Close()'
 assert s.count(old)==3,s.count(old)
 s=s.replace(old,'\t\tcloseErr := instance.Close()\n\t\tif s.ventoQA != nil { s.ventoQA.recordClose(closeErr) }')
 # Directly stop a late-created instance before START if its immutable owner is retired.
-s=once(s,'\tinstance.urlTestHistoryStorage.AddUpdateHook(s.urlTestSubscriber)','\tif s.ventoQA != nil && s.ventoQA.owner.Err() != nil {\n\t\tcloseErr := instance.Close()\n\t\ts.ventoQA.recordClose(closeErr)\n\t\ts.serviceAccess.Lock()\n\t\ts.updateStatusError(errVentoQALifecycle)\n\t\ts.serviceAccess.Unlock()\n\t\treturn errVentoQALifecycle\n\t}\n\tinstance.urlTestHistoryStorage.AddUpdateHook(s.urlTestSubscriber)')
+s=once(s,'\tinstance.urlTestHistoryStorage.AddUpdateHook(s.urlTestSubscriber)','\tif s.ventoQA != nil && s.ventoQA.beforePublish != nil { s.ventoQA.beforePublish() }\n\tif s.ventoQA != nil && s.ventoQA.owner.Err() != nil {\n\t\tcloseErr := instance.Close()\n\t\ts.ventoQA.recordClose(closeErr)\n\t\ts.serviceAccess.Lock()\n\t\ts.updateStatusError(errVentoQALifecycle)\n\t\ts.serviceAccess.Unlock()\n\t\treturn errVentoQALifecycle\n\t}\n\tinstance.urlTestHistoryStorage.AddUpdateHook(s.urlTestSubscriber)')
 # If the interrupted upstream start returns nil, the wrapper must still fail
 # closed rather than report success; owner cancellation is a distinct check.
 p.write_text(s)

@@ -194,10 +194,11 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-daemon.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          assert counts=={'TestVentoQADaemonLifecycle':3,'TestVentoQADaemonPlanDenial':3,'TestVentoQADaemonUnscopedAndImmutable':3},counts
+          assert counts=={'TestVentoQADaemonLifecycle':3,'TestVentoQADaemonPlanDenial':3,'TestVentoQADaemonUnscopedAndImmutable':3,'TestVentoQADaemonHeldStartupRetirement':3,**{'TestVentoQADaemonHeldStartupRetirement/'+mode:3 for mode in ('request','parent','explicit-close')}},counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           assert sum('VENTO_QA_DAEMON_PASS' in x.get('Output','') for x in entries)==9
-          print('PINNED_DAEMON_LIFECYCLE_QA_PASS tests=9')
+          assert sum('VENTO_QA_DAEMON_HELD_PASS' in x.get('Output','') for x in entries)==9
+          print('PINNED_DAEMON_LIFECYCLE_QA_PASS tests=21 held_retirement=9')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()
