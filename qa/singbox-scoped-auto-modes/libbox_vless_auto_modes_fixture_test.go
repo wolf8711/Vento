@@ -82,9 +82,31 @@ func TestVentoQAVLESSAutoOrderedAndBalanced(t *testing.T) {
                 for i:=1;i<=12;i++{get(i)}
                 if a.data.Load()!=6||b.data.Load()!=6||dataHits.Load()!=12{t.Fatalf("unbalanced real TLS A=%d B=%d data=%d",a.data.Load(),b.data.Load(),dataHits.Load())}
             }
+            if mode=="balancer" {
+                // Both peers carried six real HTTPS flows. Remove A at the
+                // listening socket; fresh requests must all reach B without
+                // asking the application to retry or admitting denied C.
+                wait("A balancer drain",a.idle)
+                if e:=a.ln.Close();e!=nil{t.Fatal(e)}
+                for i:=13;i<=16;i++{get(i)}
+                if a.data.Load()!=6||b.data.Load()!=10||dataHits.Load()!=16{
+                    t.Fatalf("balancer failed live-only recovery A=%d B=%d data=%d",a.data.Load(),b.data.Load(),dataHits.Load())
+                }
+            }
+            // All granted members now unavailable. The fixed host origin
+            // remains alive, and C is intentionally alive but unauthorized.
+            // No direct or ungranted route may return a payload.
+            wait("B TLS drain",b.idle)
+            if e:=b.ln.Close();e!=nil{t.Fatal(e)}
+            baseline:=dataHits.Load()
+            r,e:=client.Get(data.URL+"/mode-"+mode+"-all-down")
+            if r!=nil{r.Body.Close()}
+            if e==nil||dataHits.Load()!=baseline||c.accepts.Load()!=0{
+                t.Fatalf("all-down failed closed: err=%v before=%d after=%d C=%d",e,baseline,dataHits.Load(),c.accepts.Load())
+            }
             if e:=cmd.CloseService();e!=nil{t.Fatal(e)}
             if c.accepts.Load()!=0||other.Load()!=0||a.bad.Load()!=0||b.bad.Load()!=0{t.Fatalf("unexpected peer/socket C=%d other=%d",c.accepts.Load(),other.Load())}
-            if mode=="failover"{fmt.Println("VENTO_QA_AUTO_ORDERED_PASS tls_A=1 tls_B=2 automatic=1 denied_accepts=0")}else{fmt.Println("VENTO_QA_AUTO_BALANCER_PASS tls_A=6 tls_B=6 sticky_none=1 denied_accepts=0")}
+            if mode=="failover"{fmt.Println("VENTO_QA_AUTO_ORDERED_PASS tls_A=1 tls_B=2 automatic=1 denied_accepts=0");fmt.Println("VENTO_QA_AUTO_ALL_DOWN_PASS mode=failover direct=0 denied_accepts=0")}else{fmt.Println("VENTO_QA_AUTO_BALANCER_PASS tls_A=6 tls_B=6 sticky_none=1 denied_accepts=0");fmt.Println("VENTO_QA_AUTO_BALANCER_RECOVERY_PASS remaining_tls=4 direct=0 denied_accepts=0");fmt.Println("VENTO_QA_AUTO_ALL_DOWN_PASS mode=balancer direct=0 denied_accepts=0")}
         })
     }
 }
