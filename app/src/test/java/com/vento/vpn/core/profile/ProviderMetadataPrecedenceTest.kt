@@ -45,6 +45,35 @@ class ProviderMetadataPrecedenceTest {
         }
     }
 
+    @Test fun currentAliasFamilyWinsAcrossNestedEnvelopeAndPreservesRows() {
+        val first = "vless://123e4567-e89b-12d3-a456-426614174000@first.example:443?security=tls#First"
+        val second = "vless://123e4567-e89b-12d3-a456-426614174000@second.example:443?security=tls#Second"
+        val inner = "#profile-title: Stale title\n#sort-order: alphabet\n#profile-web-page-url: https://old.example.org\n$first\n$second"
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(inner.toByteArray())
+        val outer = "#profile-name: Current title\n#subscriptions-sort-type: ping\n#homepage: https://current.example.org\n$encoded"
+        for (payload in listOf(outer, java.util.Base64.getEncoder().encodeToString(outer.toByteArray()))) {
+            val parsed = VpnSubscriptionParser.parseDetailed(payload)
+            assertEquals(listOf("First", "Second"), parsed.entries.map { it.second.name })
+            val display = client.metadataFromPayload(payload)
+            assertEquals("Current title", display.title)
+            assertEquals(2, display.providerSortMode)
+            assertEquals("https://current.example.org", display.webPageUrl)
+            val headers = client.metadataFromPayload(payload, Headers.Builder()
+                .add("subscription-name", "Header title").add("sort-order", "")
+                .add("homepage", "https://header.example.org").build())
+            assertEquals("Header title", headers.title)
+            assertNull(headers.providerSortMode)
+            assertEquals("https://header.example.org", headers.webPageUrl)
+        }
+        val same = client.metadataFromPayload("#profile-name: Alias\n#profile-title: Canonical\n#subscriptions-sort-type: ping\n#sort-order: none\n$encoded")
+        assertEquals("Canonical", same.title)
+        assertEquals(0, same.providerSortMode)
+        val withdrawn = client.metadataFromPayload("#profile-name: \n#subscriptions-sort-type: \n#homepage: \n$encoded")
+        assertNull(withdrawn.title)
+        assertNull(withdrawn.providerSortMode)
+        assertNull(withdrawn.webPageUrl)
+    }
+
     @Test fun explicitBlankOrMalformedHeaderWithdrawsInlineDirective() {
         for ((mail, sort) in listOf("" to "", "bad\u0040" to "unknown", "x".repeat(2049) to "x".repeat(2049))) {
             val result = client.metadataFromPayload(body, Headers.Builder()

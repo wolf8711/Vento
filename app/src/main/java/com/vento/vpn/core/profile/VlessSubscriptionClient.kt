@@ -461,9 +461,13 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
             } else if (key.endsWith("-url") || key.endsWith("-link") || key == "homepage") {
                 safeWebUrl(rawValue)
             } else cleanMetadataValue(rawValue, multiline = key in setOf("profile-title", "profile-name", "subscription-name", "announce", "profile-description", "subscription-description", "sub-info-text"))
-        VpnSubscriptionParser.subscriptionMetadata(payload).forEach { (key, rawValue) ->
+        val authoritative = VpnSubscriptionParser.subscriptionMetadata(payload)
+        authoritative.forEach { (key, rawValue) ->
             if (key in allowed) clean(key, rawValue)?.let { result[key] = it }
         }
+        // Fallback syntax must not revive another alias (or an invalid
+        // value) explicitly withdrawn by the structured envelope parser.
+        val claimed = authoritative.keys.flatMap(VpnSubscriptionParser::providerMetadataFamily).toSet()
         for (candidate in candidates) {
             for (line in candidate.lineSequence().take(128)) {
                 val trimmed = line.trim().removePrefix("\\uFEFF")
@@ -471,7 +475,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
                 val separator = comment.indexOfAny(charArrayOf('=', ':'))
                 if (separator <= 0) continue
                 val key = comment.substring(0, separator).trim().lowercase()
-                if (key !in allowed || key in result) continue
+                if (key !in allowed || key in result || key in claimed) continue
                 val rawValue = comment.substring(separator + 1).trim()
                 val value = clean(key, rawValue)
                 if (value != null) result[key] = value

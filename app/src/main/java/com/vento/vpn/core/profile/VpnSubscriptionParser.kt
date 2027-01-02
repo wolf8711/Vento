@@ -291,6 +291,18 @@ object VpnSubscriptionParser {
      * - happ://routing/ lines are kept separately from server nodes;
      * - one outer Base64 layer is decoded after directive extraction.
      */
+    // Current publication takes precedence by semantic field, not by
+    // spelling. Keep the existing order within a single layer; never let
+    // a deeper canonical name replace an outer compatibility alias.
+    private val providerAliasFamilies = listOf(
+        listOf("profile-title", "profile-name", "subscription-name"),
+        listOf("sort-order", "subscriptions-sort-type"),
+        listOf("profile-web-page-url", "homepage")
+    )
+
+    internal fun providerMetadataFamily(key: String): List<String> =
+        providerAliasFamilies.firstOrNull { key in it } ?: listOf(key)
+
     private fun normalizeSubscriptionBody(source: String): NormalizedEnvelope {
         val metadata = linkedMapOf<String, String>()
         val routing = mutableListOf<String>()
@@ -303,6 +315,7 @@ object VpnSubscriptionParser {
 
         for (layer in 0 until 4) {
             val payloadLines = mutableListOf<String>()
+            val layerMetadata = linkedMapOf<String, String>()
             val firstConfigLine = current.lineSequence().map(String::trim)
                 .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith(";") }
             val isWireGuardConfig = isWireGuardConfigStart(firstConfigLine)
@@ -313,9 +326,7 @@ object VpnSubscriptionParser {
                 when {
                     directive != null -> {
                         val key = directive.groupValues[1].lowercase()
-                        // Outer provider envelope is the current publication.
-                        // A nested body may contain older metadata for the same key.
-                        if (key !in metadata) metadata[key] = decodeMetaValue(directive.groupValues[2].trim())
+                        if (key !in layerMetadata) layerMetadata[key] = decodeMetaValue(directive.groupValues[2].trim())
                     }
                     line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
                     Regex("(?i)^(?:incy)?://(?:autorouting/|routing/|onadd/).+").matches(line) ||
@@ -324,6 +335,13 @@ object VpnSubscriptionParser {
                     else -> payloadLines += rawLine
                 }
             }
+            for (family in providerAliasFamilies) {
+                if (family.none { it in metadata }) {
+                    family.firstOrNull { it in layerMetadata }?.let { key -> metadata[key] = layerMetadata.getValue(key) }
+                }
+                family.forEach { layerMetadata.remove(it) }
+            }
+            layerMetadata.forEach { (key, value) -> if (key !in metadata) metadata[key] = value }
             val cleaned = payloadLines.joinToString("\n").trim()
             if (cleaned.isEmpty()) break
             if (candidates.none { it == cleaned }) candidates += cleaned
