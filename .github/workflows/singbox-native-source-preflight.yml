@@ -164,13 +164,14 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-selection.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10,'TestVentoQAScopedRRHealTCP':10,'TestVentoQAScopedRRHealUDP':10,'TestVentoQAScopedActualGroupRouteRaw':10,'TestVentoQAScopedActualGroupConnectionManager':10,**{'TestVentoQAScopedActualGroupRouteRaw/'+mode:10 for mode in ('tcp','udp')},**{'TestVentoQAScopedActualGroupConnectionManager/'+mode:10 for mode in ('tcp-allowed','tcp-denied','udp-allowed','udp-denied')}}
+          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10,'TestVentoQAScopedRRHealTCP':10,'TestVentoQAScopedRRHealUDP':10,'TestVentoQAScopedActualGroupRouteRaw':10,'TestVentoQAScopedActualGroupConnectionManager':10,'TestVentoQAScopedActualGroupLateManager':10,**{'TestVentoQAScopedActualGroupLateManager/'+mode:10 for mode in ('tcp-parent-cancel','tcp-scope-retire','udp-parent-cancel','udp-scope-retire')},**{'TestVentoQAScopedActualGroupRouteRaw/'+mode:10 for mode in ('tcp','udp')},**{'TestVentoQAScopedActualGroupConnectionManager/'+mode:10 for mode in ('tcp-allowed','tcp-denied','udp-allowed','udp-denied')}}
           assert counts==expected, counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           assert sum('VENTO_QA_SELECTION_PASS' in x.get('Output','') for x in entries)==100
           assert sum('VENTO_QA_GROUP_RAW_PASS' in x.get('Output','') for x in entries)==10
           assert sum('VENTO_QA_GROUP_MANAGER_PASS' in x.get('Output','') for x in entries)==10
-          print('PINNED_GROUP_QA_SELECTION_PASS tests=180')
+          assert sum('VENTO_QA_GROUP_LATE_PASS' in x.get('Output','') for x in entries)==10
+          print('PINNED_GROUP_QA_SELECTION_PASS tests=230')
           PYQA
           go test -count=10 -timeout 8m -json -run '^TestVentoQAScopedRouter|^TestResolveOutboundLxStopsAtPerConnectionGroup$' ./route | tee ../qa-route.json
           python - <<'PYQA'

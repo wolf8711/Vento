@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,4 +319,146 @@ func TestVentoQAScopedActualGroupConnectionManager(t *testing.T) {
 		}
 	}
 	fmt.Println("VENTO_QA_GROUP_MANAGER_PASS actual_tcp_udp=2 denied_before_leaf=2 retired=2")
+}
+
+// A real leaf that observes cancellation but does not cooperate until the
+// fixture releases it. Its late socket must never reach actual manager copy.
+type ventoQAGroupLateRawNode struct {
+	ventoQARouteRawNode
+	entered, cancelled, release chan struct{}
+}
+
+func (n *ventoQAGroupLateRawNode) hold(ctx context.Context) {
+	close(n.entered)
+	<-ctx.Done()
+	close(n.cancelled)
+	<-n.release
+}
+func (n *ventoQAGroupLateRawNode) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
+	n.hold(ctx)
+	return n.ventoQARouteRawNode.DialContext(context.Background(), network, d)
+}
+func (n *ventoQAGroupLateRawNode) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
+	n.hold(ctx)
+	return n.ventoQARouteRawNode.ListenPacket(context.Background(), d)
+}
+func ventoQAGroupSignal(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("group witness timeout", label)
+	}
+}
+func TestVentoQAScopedActualGroupLateManager(t *testing.T) {
+	for _, network := range []string{"tcp", "udp"} {
+		for _, retire := range []bool{false, true} {
+			mode := "parent-cancel"
+			if retire {
+				mode = "scope-retire"
+			}
+			t.Run(network+"-"+mode, func(t *testing.T) {
+				late := &ventoQAGroupLateRawNode{ventoQARouteRawNode: ventoQARouteRawNode{ventoQANode: ventoQANode{tag: "late", typ: "socks"}}, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
+				other := &ventoQARouteRawNode{ventoQANode: ventoQANode{tag: "other", typ: "http"}}
+				g := ventoQAActualRoutedURLTest(late, other, late)
+				scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(g), ventoQAMember(late)})
+				parent, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				defer scope.Retire()
+				var once sync.Once
+				release := func() { once.Do(func() { close(late.release) }) }
+				defer release()
+				ctx, out, e := adapter.VentoQABindRoute(scope.Context(parent), []adapter.Outbound{g})
+				if e != nil || out != g {
+					t.Fatal("group bind", e)
+				}
+				manager := route.NewConnectionManager(service.ContextWithPtr(context.Background(), urltest.NewHistoryStorage()), logger.NOP())
+				defer manager.CloseAll()
+				done := make(chan error, 1)
+				joined := make(chan struct{})
+				callback := N.OnceClose(func(err error) { done <- err })
+				var accept <-chan net.Conn
+				var tcpClient net.Conn
+				var udpPeer, udpInbound, udpClient net.PacketConn
+				if network == "tcp" {
+					l, ch := ventoQALocalTCP(t)
+					accept = ch
+					client, in := net.Pipe()
+					tcpClient = client
+					defer client.Close()
+					defer in.Close()
+					client.SetDeadline(time.Now().Add(2 * time.Second))
+					in.SetDeadline(time.Now().Add(2 * time.Second))
+					go func() {
+						defer close(joined)
+						manager.NewConnection(ctx, g, in, adapter.InboundContext{Destination: M.ParseSocksaddr(l.Addr().String())}, callback)
+					}()
+					go func() { _, _ = client.Write([]byte("STALE-PAYLOAD")) }()
+				} else {
+					udpPeer, udpInbound, udpClient = ventoQALocalUDP(t), ventoQALocalUDP(t), ventoQALocalUDP(t)
+					target := M.ParseSocksaddr(udpPeer.LocalAddr().String())
+					ingress := &ventoQAGroupPacketIngress{PacketConn: SBufio.NewPacketConn(udpInbound), target: target, client: M.ParseSocksaddr(udpClient.LocalAddr().String())}
+					if _, e = udpClient.WriteTo([]byte("STALE-PAYLOAD"), udpInbound.LocalAddr()); e != nil {
+						t.Fatal(e)
+					}
+					go func() {
+						defer close(joined)
+						manager.NewPacketConnection(ctx, g, ingress, adapter.InboundContext{Destination: target}, callback)
+					}()
+				}
+				ventoQAGroupSignal(t, late.entered, "entered")
+				if retire {
+					scope.Retire()
+				} else {
+					cancel()
+				}
+				ventoQAGroupSignal(t, late.cancelled, "cancelled before release")
+				select {
+				case <-joined:
+					t.Fatal("unexpected return before fixture release")
+				default:
+				}
+				release()
+				ventoQAGroupSignal(t, joined, "joined after release")
+				ventoQAWaitRoute(t, done, true)
+				if network == "tcp" {
+					peer := ventoQAAccept(t, accept)
+					defer peer.Close()
+					peer.SetReadDeadline(time.Now().Add(time.Second))
+					raw := late.tcpRaw.Load()
+					if raw == nil {
+						t.Fatal("late TCP not created")
+					}
+					if n, e := peer.Read(make([]byte, 32)); n != 0 || e != io.EOF {
+						t.Fatal("late TCP payload or not closed", n, e)
+					}
+					if _, e := raw.Write([]byte("NO")); e == nil {
+						t.Fatal("late TCP socket not closed")
+					}
+					if _, e := tcpClient.Read(make([]byte, 1)); e == nil {
+						t.Fatal("TCP ingress not closed")
+					}
+				} else {
+					raw := late.udpRaw.Load()
+					if raw == nil {
+						t.Fatal("late UDP not created")
+					}
+					if _, e := raw.WriteTo([]byte("NO"), udpPeer.LocalAddr()); e == nil {
+						t.Fatal("late UDP socket not closed")
+					}
+					udpPeer.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+					if _, _, e := udpPeer.ReadFrom(make([]byte, 32)); e == nil {
+						t.Fatal("late UDP payload")
+					}
+					if _, e := udpInbound.WriteTo([]byte("NO"), udpClient.LocalAddr()); e == nil {
+						t.Fatal("UDP ingress not closed")
+					}
+				}
+				if late.tcp.Load()+late.udp.Load() != 1 || other.tcp.Load()+other.udp.Load() != 0 {
+					t.Fatal("unexpected late/fallback opens")
+				}
+			})
+		}
+	}
+	fmt.Println("VENTO_QA_GROUP_LATE_PASS actual_tcp_udp=4 cancelled_before_release=4 late_closed=4 ingress_closed=4 joined=4 payload=0 fallback=0")
 }
