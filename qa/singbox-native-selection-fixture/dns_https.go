@@ -26,6 +26,7 @@ import (
 	"github.com/sagernet/sing-box/option"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"golang.org/x/net/http2"
 )
 
 type ventoQAHTTPSConfig struct {
@@ -39,11 +40,11 @@ type ventoQAHTTPSConfig struct {
 
 // The explicit constructor knows the TLS options before any TLS initialization.
 // An allowlist, not a blacklist, also denies newly added fields by default.
-// This first witness admits only ordinary HTTP/1.1 with explicit no-fragment.
+// Admit precisely one explicit ALPN; no negotiated fallback or mixed modes.
 func VentoQANewHTTPS(ctx context.Context, a boxDNS.TransportAdapter, logger log.ContextLogger, candidate N.Dialer, endpoint M.Socksaddr, destination url.URL, options option.OutboundTLSOptions) (*HTTPSTransport, error) {
 	deny := adapter.ErrVentoTestSelectionDenied
 	base, exact := candidate.(*dialer.DetourDialer)
-	if !exact || base == nil || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || options.ServerName == "" || !options.Enabled || options.RecordFragment == nil || *options.RecordFragment || len(options.ALPN) != 1 || options.ALPN[0] != "http/1.1" {
+	if !exact || base == nil || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || options.ServerName == "" || !options.Enabled || options.RecordFragment == nil || *options.RecordFragment || len(options.ALPN) != 1 || (options.ALPN[0] != "http/1.1" && options.ALPN[0] != "h2") {
 		return nil, deny
 	}
 	allowed := option.OutboundTLSOptions{Enabled: true, Engine: options.Engine, ServerName: options.ServerName, ALPN: options.ALPN, Certificate: options.Certificate, RecordFragment: options.RecordFragment}
@@ -59,7 +60,7 @@ func VentoQANewHTTPS(ctx context.Context, a boxDNS.TransportAdapter, logger log.
 		return nil, deny
 	}
 	private := std.Clone()
-	private.NextProtos = []string{"http/1.1"}
+	private.NextProtos = []string{options.ALPN[0]}
 	if private.RootCAs != nil {
 		private.RootCAs = private.RootCAs.Clone()
 	}
@@ -129,7 +130,7 @@ func (t *HTTPSTransport) ventoQAExchange(ctx context.Context, l *adapter.VentoQA
 	if err = conn.HandshakeContext(ctx); err != nil {
 		return nil, err
 	}
-	if conn.ConnectionState().NegotiatedProtocol != "http/1.1" || !l.Valid() {
+	if conn.ConnectionState().NegotiatedProtocol != cfg.tls.NextProtos[0] || !l.Valid() {
 		return nil, adapter.ErrVentoTestSelectionDenied
 	}
 	// A private transport gets this already verified socket once. No redirect,
@@ -152,7 +153,23 @@ func (t *HTTPSTransport) ventoQAExchange(ctx context.Context, l *adapter.VentoQA
 	}
 	request.Header.Set("Content-Type", MimeType)
 	request.Header.Set("Accept", MimeType)
-	result, err := transport.RoundTrip(request)
+	var result *http.Response
+	if cfg.tls.NextProtos[0] == "h2" {
+		// Single already authenticated socket. ClientConn avoids Transport pool,
+		// redial, retry via another peer or fallback to HTTP/1.1.
+		h2 := &http2.Transport{DisableCompression: true, MaxHeaderListSize: 32768}
+		cc, e := h2.NewClientConn(conn)
+		if e != nil {
+			return nil, e
+		}
+		defer cc.Close()
+		if !l.Valid() {
+			return nil, adapter.ErrVentoTestSelectionDenied
+		}
+		result, err = cc.RoundTrip(request)
+	} else {
+		result, err = transport.RoundTrip(request)
+	}
 	if err != nil {
 		return nil, err
 	}

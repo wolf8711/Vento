@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,11 +34,15 @@ type ventoQADoHPeer struct {
 	server                            *httptest.Server
 	endpoint                          M.Socksaddr
 	roots                             string
+	protocol                          string
 	requests, opened, closed, invalid atomic.Int32
 	seen                              chan struct{}
 }
 
 func newVentoQADoHPeer(t *testing.T, label, mode string) *ventoQADoHPeer {
+	return newVentoQADoHPeerProtocol(t, label, mode, "http/1.1")
+}
+func newVentoQADoHPeerProtocol(t *testing.T, label, mode, protocol string) *ventoQADoHPeer {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -48,12 +53,12 @@ func newVentoQADoHPeer(t *testing.T, label, mode string) *ventoQADoHPeer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &ventoQADoHPeer{roots: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), seen: make(chan struct{}, 8)}
+	p := &ventoQADoHPeer{roots: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), seen: make(chan struct{}, 8), protocol: protocol}
 	p.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.requests.Add(1)
 		body, e := io.ReadAll(io.LimitReader(r.Body, 65536))
 		q := new(mDNS.Msg)
-		if e != nil || q.Unpack(body) != nil || q.Id != 0 || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qtype != mDNS.TypeTXT || r.Method != "POST" || r.URL.Path != "/dns-query" || r.Host != "same.fixture.invalid:"+fmt.Sprint(p.endpoint.Port) || r.ProtoMajor != 1 || r.Header.Get("Content-Type") != MimeType {
+		if e != nil || q.Unpack(body) != nil || q.Id != 0 || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qtype != mDNS.TypeTXT || r.Method != "POST" || r.URL.Path != "/dns-query" || r.Host != "same.fixture.invalid:"+fmt.Sprint(p.endpoint.Port) || r.ProtoMajor != map[string]int{"http/1.1": 1, "h2": 2}[protocol] || r.Header.Get("Content-Type") != MimeType {
 			p.invalid.Add(1)
 			w.WriteHeader(400)
 			return
@@ -121,15 +126,16 @@ func newVentoQADoHPeer(t *testing.T, label, mode string) *ventoQADoHPeer {
 			p.closed.Add(1)
 		}
 	}
-	p.server.TLS = &stdtls.Config{Certificates: []stdtls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, NextProtos: []string{"http/1.1"}}
+	p.server.TLS = &stdtls.Config{Certificates: []stdtls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, NextProtos: []string{protocol}}
 	p.endpoint = M.ParseSocksaddr(p.server.Listener.Addr().String())
+	p.server.EnableHTTP2 = protocol == "h2"
 	p.server.StartTLS()
 	t.Cleanup(p.server.Close)
 	return p
 }
 func ventoQADoHOptions(p *ventoQADoHPeer) option.OutboundTLSOptions {
 	off := false
-	return option.OutboundTLSOptions{Enabled: true, ServerName: "same.fixture.invalid", ALPN: []string{"http/1.1"}, Certificate: []string{p.roots}, RecordFragment: &off}
+	return option.OutboundTLSOptions{Enabled: true, ServerName: "same.fixture.invalid", ALPN: []string{p.protocol}, Certificate: []string{p.roots}, RecordFragment: &off}
 }
 func ventoQADoHMake(t *testing.T, p *ventoQADoHPeer, opts option.OutboundTLSOptions) (*HTTPSTransport, *adapter.VentoTestScope, *ventoQADNSLeaf, *ventoQADNSManager) {
 	t.Helper()
@@ -154,7 +160,13 @@ func ventoQADoHAsync(t *HTTPSTransport, ctx context.Context, q *mDNS.Msg) <-chan
 	return ch
 }
 func TestVentoQAScopedDoHIsolation(t *testing.T) {
-	a, b := newVentoQADoHPeer(t, "A", "normal"), newVentoQADoHPeer(t, "B", "normal")
+	ventoQADoHIsolation(t, "http/1.1")
+}
+func TestVentoQAH2ScopedDoHIsolation(t *testing.T) {
+	ventoQADoHIsolation(t, "h2")
+}
+func ventoQADoHIsolation(t *testing.T, protocol string) {
+	a, b := newVentoQADoHPeerProtocol(t, "A", "normal", protocol), newVentoQADoHPeerProtocol(t, "B", "normal", protocol)
 	ta, sa, la, ma := ventoQADoHMake(t, a, ventoQADoHOptions(a))
 	tb, sb, lb, mb := ventoQADoHMake(t, b, ventoQADoHOptions(b))
 	origTransport := ta.transport
@@ -184,12 +196,18 @@ func TestVentoQAScopedDoHIsolation(t *testing.T) {
 	fmt.Println("VENTO_QA_DOH_ISOLATION_PASS exact_queries=3 exact_closed=3 same_tags=2 default=0")
 }
 func TestVentoQAScopedDoHWrongResponse(t *testing.T) {
+	ventoQADoHWrongResponse(t, "http/1.1")
+}
+func TestVentoQAH2ScopedDoHWrongResponse(t *testing.T) {
+	ventoQADoHWrongResponse(t, "h2")
+}
+func ventoQADoHWrongResponse(t *testing.T, protocol string) {
 	for _, mode := range []string{"wrong-id", "wrong-question", "wrong-qr", "truncated", "wrong-type", "redirect", "status", "oversize", "chunked-oversize", "malformed", "wrong-cert"} {
 		t.Run(mode, func(t *testing.T) {
-			p := newVentoQADoHPeer(t, "A", mode)
+			p := newVentoQADoHPeerProtocol(t, "A", mode, protocol)
 			opts := ventoQADoHOptions(p)
 			if mode == "wrong-cert" {
-				other := newVentoQADoHPeer(t, "B", "normal")
+				other := newVentoQADoHPeerProtocol(t, "B", "normal", protocol)
 				opts.Certificate = []string{other.roots}
 			}
 			tr, s, l, m := ventoQADoHMake(t, p, opts)
@@ -210,7 +228,13 @@ func TestVentoQAScopedDoHWrongResponse(t *testing.T) {
 	}
 }
 func TestVentoQAScopedDoHDenied(t *testing.T) {
-	p := newVentoQADoHPeer(t, "A", "normal")
+	ventoQADoHDenied(t, "http/1.1")
+}
+func TestVentoQAH2ScopedDoHDenied(t *testing.T) {
+	ventoQADoHDenied(t, "h2")
+}
+func ventoQADoHDenied(t *testing.T, protocol string) {
+	p := newVentoQADoHPeerProtocol(t, "A", "normal", protocol)
 	tr, s, l, m := ventoQADoHMake(t, p, ventoQADoHOptions(p))
 	q := ventoQADNSQuery()
 	r, e := tr.Exchange(context.Background(), q)
@@ -238,7 +262,7 @@ func TestVentoQAScopedDoHDenied(t *testing.T) {
 		case "fragment":
 			op.Fragment = true
 		case "h2":
-			op.ALPN = []string{"h2"}
+			op.ALPN = []string{"h2", "http/1.1"}
 		case "mismatch":
 			d.Host = "other.invalid:443"
 		case "default-record":
@@ -270,9 +294,15 @@ func TestVentoQAScopedDoHDenied(t *testing.T) {
 	fmt.Println("VENTO_QA_DOH_DENIED_PASS no_socket=1 unsupported=6 raw=1")
 }
 func TestVentoQAScopedDoHRetirement(t *testing.T) {
+	ventoQADoHRetirement(t, "http/1.1")
+}
+func TestVentoQAH2ScopedDoHRetirement(t *testing.T) {
+	ventoQADoHRetirement(t, "h2")
+}
+func ventoQADoHRetirement(t *testing.T, protocol string) {
 	for _, mode := range []string{"caller", "owner", "scope"} {
 		t.Run(mode, func(t *testing.T) {
-			p := newVentoQADoHPeer(t, "A", "held-body")
+			p := newVentoQADoHPeerProtocol(t, "A", "held-body", protocol)
 			tr, s, l, m := ventoQADoHMake(t, p, ventoQADoHOptions(p))
 			caller, cancel := context.WithCancel(s.Context(context.Background()))
 			defer cancel()
@@ -329,4 +359,154 @@ func TestVentoQAOrdinaryDoHBaseline(t *testing.T) {
 		t.Fatal("ordinary request mismatch")
 	}
 	fmt.Println("VENTO_QA_DOH_ORDINARY_PASS")
+}
+
+func TestVentoQADoHRouterProtocolIsolation(t *testing.T) {
+	for _, proto := range []string{"http/1.1", "h2"} {
+		t.Run(proto, func(t *testing.T) {
+			a, b := newVentoQADoHPeerProtocol(t, "A", "normal", proto), newVentoQADoHPeerProtocol(t, "B", "normal", proto)
+			ta, sa, la, ma := ventoQADoHMake(t, a, ventoQADoHOptions(a))
+			tb, sb, lb, mb := ventoQADoHMake(t, b, ventoQADoHOptions(b))
+			ra, rb := ventoQARouter(t, sa.Context(context.Background())), ventoQARouter(t, sb.Context(context.Background()))
+			qa, qb := adapter.DNSQueryOptions{Transport: ta}, adapter.DNSQueryOptions{Transport: tb}
+			r, e := ra.Exchange(context.Background(), ventoQADNSQuery(), qa)
+			ventoQADNSRequire(t, r, e, "A")
+			out := ventoQADNSJoin(t, ventoQARouterAsync(rb, context.Background(), ventoQADNSQuery(), qb))
+			ventoQADNSRequire(t, out.r, out.err, "B")
+			r, e = ra.Exchange(context.Background(), ventoQADNSQuery(), qb)
+			ventoQADNSDeny(t, r, e)
+			r, e = ra.Exchange(context.Background(), ventoQADNSQuery(), adapter.DNSQueryOptions{})
+			ventoQADNSDeny(t, r, e)
+			r, e = ra.Exchange(context.Background(), ventoQADNSQuery(), qa)
+			ventoQADNSRequire(t, r, e, "A")
+			ventoQAWait(t, "exact router DoH close", func() bool { return a.closed.Load() == 2 && b.closed.Load() == 1 })
+			if a.requests.Load() != 2 || b.requests.Load() != 1 || a.invalid.Load()+b.invalid.Load() != 0 || la.calls.Load() != 2 || lb.calls.Load() != 1 || ma.defaults.Load()+mb.defaults.Load() != 0 {
+				t.Fatal("router source or fallback mismatch")
+			}
+			fmt.Printf("VENTO_QA_DOH_ROUTER_ISOLATION_PASS protocol=%s exact_queries=3 exact_closed=3 denied=2 default=0\n", proto)
+		})
+	}
+}
+func TestVentoQADoHRouterProtocolRetirement(t *testing.T) {
+	for _, proto := range []string{"http/1.1", "h2"} {
+		for _, stage := range []string{"dial", "handshake", "body"} {
+			for _, mode := range []string{"caller", "owner", "scope"} {
+				t.Run(proto+"/"+stage+"-"+mode, func(t *testing.T) {
+					peerMode := "normal"
+					if stage == "body" {
+						peerMode = "held-body"
+					}
+					p := newVentoQADoHPeerProtocol(t, "A", peerMode, proto)
+					// Real peer that eats ClientHello then never replies. Verify EOF,
+					// not merely cancellation of the calling function.
+					var rawClosed, rawHello atomic.Int32
+					var rawEntered = make(chan struct{})
+					if stage == "handshake" {
+						ln, e := net.Listen("tcp4", "127.0.0.1:0")
+						if e != nil {
+							t.Fatal(e)
+						}
+						p.endpoint = M.ParseSocksaddr(ln.Addr().String())
+						var wg sync.WaitGroup
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							c, e := ln.Accept()
+							if e != nil {
+								return
+							}
+							defer c.Close()
+							_ = c.SetDeadline(time.Now().Add(4 * time.Second))
+							b := make([]byte, 1)
+							if _, e = io.ReadFull(c, b); e != nil {
+								return
+							}
+							if b[0] == 22 {
+								rawHello.Add(1)
+							}
+							close(rawEntered)
+							if _, e = io.Copy(io.Discard, c); e == nil {
+								rawClosed.Add(1)
+							}
+						}()
+						t.Cleanup(func() { ln.Close(); wg.Wait() })
+					}
+					tr, s, leaf, m := ventoQADoHMake(t, p, ventoQADoHOptions(p))
+					owner, cancelOwner := context.WithCancel(s.Context(context.Background()))
+					defer cancelOwner()
+					caller, cancelCaller := context.WithCancel(context.Background())
+					defer cancelCaller()
+					router := ventoQARouter(t, owner)
+					entered := (<-chan struct{})(p.seen)
+					var once sync.Once
+					release := func() {
+						if stage == "dial" {
+							once.Do(func() { close(leaf.release) })
+						}
+					}
+					defer release()
+					if stage == "dial" {
+						leaf.late = true
+						leaf.entered = make(chan struct{})
+						leaf.release = make(chan struct{})
+						entered = leaf.entered
+					}
+					if stage == "handshake" {
+						entered = rawEntered
+					}
+					opt := adapter.DNSQueryOptions{Transport: tr}
+					ch := ventoQARouterAsync(router, caller, ventoQADNSQuery(), opt)
+					select {
+					case <-entered:
+					case <-time.After(2 * time.Second):
+						t.Fatal("DoH phase did not enter")
+					}
+					r, e := router.Exchange(context.Background(), ventoQADNSQuery(), opt)
+					ventoQADNSDeny(t, r, e)
+					switch mode {
+					case "caller":
+						cancelCaller()
+					case "owner":
+						cancelOwner()
+					case "scope":
+						s.Retire()
+					}
+					release()
+					out := ventoQADNSJoin(t, ch)
+					ventoQADNSDeny(t, out.r, out.err)
+					want := int32(0)
+					if stage == "body" {
+						want = 1
+					}
+					if stage == "handshake" {
+						ventoQAWait(t, "client hello socket EOF", func() bool { return rawClosed.Load() == 1 })
+						if rawHello.Load() != 1 || p.opened.Load() != 0 {
+							t.Fatal("TLS hello or alternate peer mismatch")
+						}
+					} else {
+						ventoQAWait(t, "retired TLS peer", func() bool { return p.closed.Load() == 1 && p.opened.Load() == 1 })
+					}
+					if p.requests.Load() != want || p.invalid.Load() != 0 || leaf.calls.Load() != 1 || m.defaults.Load() != 0 {
+						t.Fatal("retired DoH retried")
+					}
+					fmt.Printf("VENTO_QA_DOH_ROUTER_RETIRED_PASS protocol=%s stage=%s mode=%s queries=%d closed=1 default=0\n", proto, stage, mode, want)
+				})
+			}
+		}
+	}
+}
+func TestVentoQAH2ScopedDoHALPNMismatch(t *testing.T) {
+	p := newVentoQADoHPeer(t, "A", "normal")
+	op := ventoQADoHOptions(p)
+	op.ALPN = []string{"h2"}
+	tr, s, l, m := ventoQADoHMake(t, p, op)
+	r, e := tr.Exchange(s.Context(context.Background()), ventoQADNSQuery())
+	if e == nil || r != nil {
+		t.Fatal("HTTP1 fallback admitted")
+	}
+	ventoQAWait(t, "mismatch socket close", func() bool { return p.closed.Load() == 1 })
+	if p.requests.Load() != 0 || l.calls.Load() != 1 || m.defaults.Load() != 0 {
+		t.Fatal("ALPN mismatch sent request")
+	}
+	fmt.Println("VENTO_QA_DOH_H2_ALPN_MISMATCH_PASS requests=0 closed=1")
 }

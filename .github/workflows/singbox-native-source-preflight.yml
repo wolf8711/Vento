@@ -412,6 +412,34 @@ jobs:
           assert sum('VENTO_QA_DOH_ORDINARY_PASS' in x.get('Output','') for x in entries)==1
           print('PINNED_ORDINARY_DOH_QA_PASS tests=1')
           PYQA
+      - name: Verify independently bound HTTP2 DoH and Router cancellation
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          go test -race -count=10 -timeout 8m -json -run '^TestVentoQAH2ScopedDoH|^TestVentoQADoHRouterProtocol' ./dns/transport | tee ../qa-dns-https-h2-router.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-https-h2-router.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          p='TestVentoQAH2ScopedDoH'
+          expected={**{p+name:10 for name in ('Isolation','Denied','WrongResponse','Retirement','ALPNMismatch')},**{p+'WrongResponse/'+mode:10 for mode in ('wrong-id','wrong-question','wrong-qr','truncated','wrong-type','redirect','status','oversize','chunked-oversize','malformed','wrong-cert')},**{p+'Retirement/'+mode:10 for mode in ('caller','owner','scope')}}
+          r='TestVentoQADoHRouterProtocol'
+          expected.update({r+'Isolation':10,r+'Retirement':10})
+          for proto in ('http/1.1','h2'):
+            expected[r+'Isolation/'+proto]=10
+            for stage in ('dial','handshake','body'):
+              for mode in ('caller','owner','scope'):
+                expected[r+'Retirement/'+proto+'/'+stage+'-'+mode]=10
+          assert counts==expected,counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for key,n in [('ISOLATION',10),('DENIED',10),('WRONG',110),('RETIRED',30),('H2_ALPN_MISMATCH',10),('ROUTER_ISOLATION',20),('ROUTER_RETIRED',180)]:
+            assert sum(f'VENTO_QA_DOH_{key}_PASS' in x.get('Output','') for x in entries)==n,(key,n)
+          print('PINNED_SCOPED_H2_DOH_AND_ROUTER_QA_PASS tests=410')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -444,3 +472,4 @@ jobs:
             qa-dns-https-diff.txt
             qa-dns-https.json
             qa-dns-https-baseline.json
+            qa-dns-https-h2-router.json
