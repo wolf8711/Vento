@@ -9,6 +9,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 	"net"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ type ventoQADNSGrant struct {
 	detour    N.Dialer
 	leaf      Outbound
 	endpoint  M.Socksaddr
+	network   string
 	busy      bool // scope.mu
 }
 
@@ -47,8 +49,8 @@ func ventoQAExactPointer(v any) bool {
 func VentoQAExactDNSLeaf(a, b Outbound) bool {
 	return ventoQAExactPointer(a) && ventoQAExactPointer(b) && a == b
 }
-func (b *VentoQADNSBinding) Bind(scope *VentoTestScope, transport any, detour N.Dialer, leaf Outbound, endpoint M.Socksaddr) error {
-	if scope == nil || !ventoQAExactPointer(transport) || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || leaf.Type() == "direct" {
+func (b *VentoQADNSBinding) Bind(scope *VentoTestScope, transport any, detour N.Dialer, leaf Outbound, endpoint M.Socksaddr, network string) error {
+	if scope == nil || !ventoQAExactPointer(transport) || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || leaf.Type() == "direct" || (network != N.NetworkTCP && network != N.NetworkUDP) || !slices.Contains(leaf.Network(), network) {
 		return ErrVentoTestSelectionDenied
 	}
 	if _, group := leaf.(OutboundGroup); group {
@@ -64,7 +66,7 @@ func (b *VentoQADNSBinding) Bind(scope *VentoTestScope, transport any, detour N.
 	if b.used || b.grant != nil || scope.retired.Load() || scope.dnsGrant != nil {
 		return ErrVentoTestSelectionDenied
 	}
-	g := &ventoQADNSGrant{scope: scope, transport: transport, detour: detour, leaf: leaf, endpoint: endpoint}
+	g := &ventoQADNSGrant{scope: scope, transport: transport, detour: detour, leaf: leaf, endpoint: endpoint, network: network}
 	b.grant = g
 	scope.dnsGrant = g
 	return nil
@@ -72,7 +74,7 @@ func (b *VentoQADNSBinding) Bind(scope *VentoTestScope, transport any, detour N.
 
 // Begin occurs synchronously before any scoped asynchronous worker is queued.
 // A bound transport must never enter the ordinary pool even with bare context.
-func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.Dialer, endpoint M.Socksaddr) (context.Context, *VentoQADNSLease, bool, error) {
+func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.Dialer, endpoint M.Socksaddr, network string) (context.Context, *VentoQADNSLease, bool, error) {
 	b.mu.Lock()
 	b.used = true
 	g := b.grant
@@ -81,7 +83,7 @@ func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.D
 	if g == nil && !scoped {
 		return ctx, nil, false, nil
 	}
-	if !scoped || g == nil || bound.scope != g.scope || len(bound.path) != 0 || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || g.transport != transport || g.detour != detour || g.endpoint != endpoint {
+	if !scoped || g == nil || bound.scope != g.scope || len(bound.path) != 0 || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || g.transport != transport || g.detour != detour || g.endpoint != endpoint || g.network != network {
 		return ctx, nil, true, ErrVentoTestSelectionDenied
 	}
 	s := g.scope
@@ -138,7 +140,7 @@ func (l *VentoQADNSLease) Finish(err error) error {
 // No group, default, direct, endpoint substitution, or second dial attempt.
 func VentoQADNSDetourCheck(ctx context.Context, detour N.Dialer, tag string, leaf Outbound, network string, endpoint M.Socksaddr) error {
 	l, _ := ctx.Value(ventoQADNSLeaseKey{}).(*VentoQADNSLease)
-	if !l.Valid() || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || l.grant.detour != detour || l.grant.leaf != leaf || tag == "" || tag != leaf.Tag() || network != N.NetworkTCP || endpoint != l.grant.endpoint {
+	if !l.Valid() || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || l.grant.detour != detour || l.grant.leaf != leaf || tag == "" || tag != leaf.Tag() || network != l.grant.network || endpoint != l.grant.endpoint {
 		return ErrVentoTestSelectionDenied
 	}
 	return nil

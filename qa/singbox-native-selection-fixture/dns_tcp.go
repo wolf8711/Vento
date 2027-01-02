@@ -16,10 +16,10 @@ func (t *TCPTransport) VentoQABindScope(scope *adapter.VentoTestScope, leaf adap
 	if d, ok := t.dialer.(*dialer.DetourDialer); !ok || !d.VentoQADNSExplicitLeaf(leaf) {
 		return adapter.ErrVentoTestSelectionDenied
 	}
-	return t.ventoQABinding.Bind(scope, t, t.dialer, leaf, t.serverAddr)
+	return t.ventoQABinding.Bind(scope, t, t.dialer, leaf, t.serverAddr, N.NetworkTCP)
 }
 func (t *TCPTransport) ventoQABegin(ctx context.Context) (context.Context, *adapter.VentoQADNSLease, bool, error) {
-	return t.ventoQABinding.Begin(ctx, t, t.dialer, t.serverAddr)
+	return t.ventoQABinding.Begin(ctx, t, t.dialer, t.serverAddr, N.NetworkTCP)
 }
 func ventoQAQuestion(msg *mDNS.Msg) bool {
 	return msg != nil && !msg.Response && msg.Opcode == mDNS.OpcodeQuery && len(msg.Question) == 1 && msg.Question[0].Name != ""
