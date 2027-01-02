@@ -1,0 +1,157 @@
+name: Candidate DNS core Android application verification
+on:
+  push:
+    branches: [qa/singbox-product-dns-android]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  arm64-product:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: singbox-dns-candidate-arm64
+          path: core-evidence
+          run-id: 53272869358
+          github-token: ${{ github.token }}
+      - name: Verify native core and public API against original pinned AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd core-evidence && sha256sum -c SHA256SUMS)
+          grep -Fx 6dfb895636cece10b961c2946b5987300a760daf core-evidence/core-revision.txt
+          echo '08d1e3166924c92593944248c3209df35382f8f0492c9a6b3c957269cbd91853  core-evidence/libbox.aar' | sha256sum -c
+          mkdir -p app/libs evidence
+          curl --fail --location --retry 5 https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.7-lx.48/libbox-1.14.7-lx.48.aar -o "$RUNNER_TEMP/original.aar"
+          echo "ed50c10979c6a701a030b40446e582e271e30e24797ac233b72755729605846e  $RUNNER_TEMP/original.aar" | sha256sum -c
+          python .github/fixtures/dns-product-candidate/verify_api.py "$RUNNER_TEMP/original.aar" core-evidence/libbox.aar arm64-v8a evidence
+          cp core-evidence/libbox.aar app/libs/libbox-1.14.7-lx.48.aar
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          "$manager" --install platform-tools "platforms;android-36" "build-tools;36.0.0"
+      - name: Compile ARM64 application and execute all unit tests
+        run: |
+          set -euo pipefail
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:compileReleaseKotlin
+          sha256sum app/build/outputs/apk/debug/*.apk > evidence/apk-sha256.txt
+          python - <<'PY'
+          import glob,xml.etree.ElementTree as ET
+          files=glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')
+          roots=[ET.parse(f).getroot() for f in files]
+          counts={k:sum(int(r.attrib.get(k,0)) for r in roots) for k in ('tests','failures','errors','skipped')}
+          print(counts)
+          assert counts['tests']>=584 and not any(counts[k] for k in ('failures','errors','skipped'))
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dns-product-arm64-verification
+          path: |
+            evidence
+            core-evidence/SHA256SUMS
+            app/build/test-results/testDebugUnitTest/**
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      VENTO_RUNTIME_SMOKE: "true"
+      VENTO_RUNTIME_SMOKE_API: "${{ matrix.api }}"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.13"
+      - uses: actions/download-artifact@v7
+        with:
+          name: singbox-dns-candidate-amd64
+          path: core-evidence
+          run-id: 53272869358
+          github-token: ${{ github.token }}
+      - name: Install exact x86_64 candidate and build minified APKs
+        run: |
+          set -euo pipefail
+          (cd core-evidence && sha256sum -c SHA256SUMS)
+          grep -Fx 6dfb895636cece10b961c2946b5987300a760daf core-evidence/core-revision.txt
+          echo '9e392d07eba279d4ae25d1a9b36403d73619c1fca873f53190b4539288727ebe  core-evidence/libbox.aar' | sha256sum -c
+          mkdir -p app/libs evidence
+          cp core-evidence/libbox.aar app/libs/libbox-1.14.7-lx.48.aar
+          unzip -p core-evidence/libbox.aar classes.jar | sha256sum | tee evidence/classes-sha256.txt
+          grep -F d4327ee0901c731b5ebe3d10db712c13e0a8b8018a377a107f05654dac7b319b evidence/classes-sha256.txt
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-${VENTO_RUNTIME_SMOKE_API};default;x86_64"
+          "$manager" --install platform-tools emulator "platforms;android-36" "build-tools;36.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-dns-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name dns-product --package "$image" --path "$ANDROID_AVD_HOME/dns-product.avd"
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+          sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk | tee evidence/apk-sha256.txt
+          unzip -l app/build/outputs/apk/release/*.apk | grep 'lib/x86_64/libbox.so'
+      - name: Run existing product JNI, proxy and UI smoke tests
+        run: |
+          set -euo pipefail
+          export ANDROID_SERIAL=emulator-5580
+          emulator -avd dns-product -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > evidence/emulator.log 2>&1 &
+          ep=$!
+          cleanup() {
+            timeout 15 adb logcat -d > evidence/logcat.txt 2>&1 || true
+            timeout 10 adb emu kill || true
+            kill "$ep" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          timeout 240 adb wait-for-device
+          for i in {1..100}; do
+            kill -0 "$ep"
+            if [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = "$VENTO_RUNTIME_SMOKE_API"
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put system screen_off_timeout 1800000
+          adb install -t app/build/outputs/apk/release/*.apk
+          adb install -t app/build/outputs/apk/androidTest/release/*.apk
+          timeout 900 adb shell am instrument -w -e class com.vento.vpn.platform.VpnReleaseSmokeTest com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee evidence/instrumentation.txt
+          grep -F 'OK (9 tests)' evidence/instrumentation.txt
+          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' evidence/instrumentation.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dns-product-api${{ matrix.api }}-verification
+          path: |
+            evidence
+            core-evidence/SHA256SUMS
