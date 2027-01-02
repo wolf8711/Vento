@@ -15,10 +15,11 @@ import (
 var errVentoQALifecycle = errors.New("vento QA: scoped daemon lifecycle denied")
 
 type ventoQAPlan struct {
-	Version      int
-	Digest       [32]byte
-	Paths        [][]adapter.VentoTestMember
-	fixtureVLESS bool // internal-only exact loopback fixture constructor
+	Version       int
+	Digest        [32]byte
+	Paths         [][]adapter.VentoTestMember
+	fixtureVLESS  bool // internal-only exact loopback fixture constructor
+	fixtureTrojan bool // internal-only exact TLS loopback fixture constructor
 }
 
 type ventoQALifecycle struct {
@@ -54,7 +55,7 @@ func newVentoQAScopedService(options ServiceOptions, plan ventoQAPlan) (*Started
 		seen := make(map[string]bool)
 		for pos, m := range path {
 			group := m.Type == "selector" || m.Type == "urltest"
-			leaf := m.Type == "direct" || m.Type == "socks" || (plan.fixtureVLESS && m.Type == "vless")
+			leaf := m.Type == "direct" || m.Type == "socks" || (plan.fixtureVLESS && !plan.fixtureTrojan && m.Type == "vless") || (plan.fixtureTrojan && !plan.fixtureVLESS && m.Type == "trojan")
 			if m.Tag == "" || len(m.Tag) > 128 || strings.TrimSpace(m.Tag) != m.Tag ||
 				seen[m.Tag] || (m.Type == "direct") != m.AllowDirect ||
 				(pos == len(path)-1 && !leaf) || (pos < len(path)-1 && !group) {

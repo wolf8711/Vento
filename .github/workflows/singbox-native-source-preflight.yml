@@ -603,6 +603,30 @@ jobs:
           assert sum('VENTO_QA_VLESS_REAL_LOOPBACK_PASS exact_vless_headers=2 exact_tls204=2 denied_member_sockets=0 ordinary_denied=1 retired=1' in x.get('Output','') for x in entries)==3
           print('PINNED_SCOPED_VLESS_LOOPBACK_QA_PASS tests=3')
           PYQA
+      - name: Test real loopback TLS Trojan and invalid peer credentials through scoped libbox
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          cp ../qa/singbox-native-selection-fixture/daemon_trojan_fixture.go daemon/vento_qa_trojan_fixture.go
+          cp ../qa/singbox-native-selection-fixture/libbox_trojan_fixture_test.go experimental/libbox/vento_qa_trojan_fixture_test.go
+          sha256sum daemon/vento_qa_trojan_fixture.go experimental/libbox/vento_qa_trojan_fixture_test.go | tee ../qa-trojan-fixture-hashes.txt
+          go test -race -ldflags=-checklinkname=0 -count=3 -timeout 5m -json -run '^TestVentoQATrojanRealLoopbackScopedCommand$' ./experimental/libbox | tee ../qa-trojan-fixture.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-trojan-fixture.json')]
+          tests=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          base='TestVentoQATrojanRealLoopbackScopedCommand'
+          assert tests=={base:3,base+'/trusted':3,base+'/wrong-ca':3,base+'/wrong-password':3},tests
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for case,exact,hits,bad,tls in [('trusted',2,2,0,0),('wrong-ca',0,0,0,2),('wrong-password',0,0,2,0)]:
+              marker=f'VENTO_QA_TROJAN_REAL_LOOPBACK_PASS case={case} exact={exact} tls204={hits} wrong_password={bad} wrong_ca={tls} denied_member_sockets=0 ordinary_denied=1 retired=1'
+              assert sum(marker in x.get('Output','') for x in entries)==3,marker
+          print('PINNED_SCOPED_TROJAN_LOOPBACK_QA_PASS cases=9')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -654,4 +678,6 @@ jobs:
             qa-mobile-bridge.json
             qa-vless-fixture-hashes.txt
             qa-vless-fixture.json
+            qa-trojan-fixture-hashes.txt
+            qa-trojan-fixture.json
 
