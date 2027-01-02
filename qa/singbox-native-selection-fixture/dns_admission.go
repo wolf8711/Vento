@@ -1,0 +1,155 @@
+package adapter
+
+// Disposable QA only. The DNS grant is tied to one source scope, one virgin
+// TCP transport, one explicit detour object and one literal loopback endpoint.
+// This does not authorize the DNS router/hijack, real protocol carrier or AAR.
+import (
+	"context"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"net"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type ventoQADNSGrant struct {
+	scope     *VentoTestScope
+	transport any
+	detour    N.Dialer
+	leaf      Outbound
+	endpoint  M.Socksaddr
+	busy      bool // scope.mu
+}
+
+type VentoQADNSBinding struct {
+	mu    sync.Mutex
+	used  bool
+	grant *ventoQADNSGrant
+}
+type VentoQADNSLease struct {
+	grant  *ventoQADNSGrant
+	ctx    context.Context
+	cancel func()
+	dialed atomic.Bool
+	done   atomic.Bool
+}
+type ventoQADNSLeaseKey struct{}
+
+func ventoQAExactPointer(v any) bool {
+	if v == nil {
+		return false
+	}
+	r := reflect.ValueOf(v)
+	return r.Kind() == reflect.Ptr && !r.IsNil()
+}
+func VentoQAExactDNSLeaf(a, b Outbound) bool {
+	return ventoQAExactPointer(a) && ventoQAExactPointer(b) && a == b
+}
+func (b *VentoQADNSBinding) Bind(scope *VentoTestScope, transport any, detour N.Dialer, leaf Outbound, endpoint M.Socksaddr) error {
+	if scope == nil || !ventoQAExactPointer(transport) || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || leaf.Type() == "direct" {
+		return ErrVentoTestSelectionDenied
+	}
+	if _, group := leaf.(OutboundGroup); group {
+		return ErrVentoTestSelectionDenied
+	}
+	if _, _, err := VentoQABindRoute(scope.Context(context.Background()), []Outbound{leaf}); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	if b.used || b.grant != nil || scope.retired.Load() || scope.dnsGrant != nil {
+		return ErrVentoTestSelectionDenied
+	}
+	g := &ventoQADNSGrant{scope: scope, transport: transport, detour: detour, leaf: leaf, endpoint: endpoint}
+	b.grant = g
+	scope.dnsGrant = g
+	return nil
+}
+
+// Begin occurs synchronously before any scoped asynchronous worker is queued.
+// A bound transport must never enter the ordinary pool even with bare context.
+func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.Dialer, endpoint M.Socksaddr) (context.Context, *VentoQADNSLease, bool, error) {
+	b.mu.Lock()
+	b.used = true
+	g := b.grant
+	b.mu.Unlock()
+	bound, scoped := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if g == nil && !scoped {
+		return ctx, nil, false, nil
+	}
+	if !scoped || g == nil || bound.scope != g.scope || len(bound.path) != 0 || ctx.Err() != nil || g.transport != transport || g.detour != detour || g.endpoint != endpoint {
+		return ctx, nil, true, ErrVentoTestSelectionDenied
+	}
+	s := g.scope
+	s.mu.Lock()
+	if s.retired.Load() || s.dnsGrant != g || g.busy {
+		s.mu.Unlock()
+		return ctx, nil, true, ErrVentoTestSelectionDenied
+	}
+	g.busy = true
+	s.mu.Unlock()
+	open, release, err := s.openContext(ctx)
+	if err != nil {
+		s.mu.Lock()
+		g.busy = false
+		s.mu.Unlock()
+		return ctx, nil, true, err
+	}
+	deadline, cancel := context.WithTimeout(open, 5*time.Second)
+	routed, _, err := VentoQABindRoute(deadline, []Outbound{g.leaf})
+	if err != nil {
+		cancel()
+		release()
+		s.mu.Lock()
+		g.busy = false
+		s.mu.Unlock()
+		return ctx, nil, true, err
+	}
+	l := &VentoQADNSLease{grant: g, ctx: routed, cancel: func() { cancel(); release() }}
+	return context.WithValue(routed, ventoQADNSLeaseKey{}, l), l, true, nil
+}
+func (l *VentoQADNSLease) Valid() bool {
+	return l != nil && !l.done.Load() && l.ctx.Err() == nil && !l.grant.scope.retired.Load()
+}
+
+// Completion is the response acceptance fence. No callback is invoked while
+// holding the scope mutex. The caller must join the callback before claiming
+// complete retirement of a noncooperative dial worker.
+func (l *VentoQADNSLease) Finish(err error) error {
+	if l == nil || !l.done.CompareAndSwap(false, true) {
+		return ErrVentoTestSelectionDenied
+	}
+	s := l.grant.scope
+	s.mu.Lock()
+	if s.retired.Load() || l.ctx.Err() != nil || s.dnsGrant != l.grant || !l.grant.busy {
+		err = ErrVentoTestSelectionDenied
+	}
+	l.grant.busy = false
+	s.mu.Unlock()
+	l.cancel()
+	return err
+}
+
+// Validate the real detour's explicit current and cached outbound instance.
+// No group, default, direct, endpoint substitution, or second dial attempt.
+func VentoQADNSDetourCheck(ctx context.Context, detour N.Dialer, tag string, leaf Outbound, network string, endpoint M.Socksaddr) error {
+	l, _ := ctx.Value(ventoQADNSLeaseKey{}).(*VentoQADNSLease)
+	if !l.Valid() || !ventoQAExactPointer(detour) || !ventoQAExactPointer(leaf) || l.grant.detour != detour || l.grant.leaf != leaf || tag == "" || tag != leaf.Tag() || network != N.NetworkTCP || endpoint != l.grant.endpoint {
+		return ErrVentoTestSelectionDenied
+	}
+	return nil
+}
+func VentoQADNSDetourDial(ctx context.Context, detour N.Dialer, tag string, leaf Outbound, network string, endpoint M.Socksaddr) (net.Conn, error) {
+	if err := VentoQADNSDetourCheck(ctx, detour, tag, leaf, network, endpoint); err != nil {
+		return nil, err
+	}
+	l := ctx.Value(ventoQADNSLeaseKey{}).(*VentoQADNSLease)
+	if !l.dialed.CompareAndSwap(false, true) {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	return VentoQADial(ctx, leaf, network, endpoint)
+}

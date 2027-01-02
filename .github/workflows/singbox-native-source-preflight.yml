@@ -198,6 +198,10 @@ jobs:
           python ../qa/singbox-native-selection-fixture/patch_route_open.py
           python ../qa/singbox-native-selection-fixture/patch_prematch.py
           cp ../qa/singbox-native-selection-fixture/admission.go adapter/vento_qa_selection.go
+          cp ../qa/singbox-native-selection-fixture/dns_admission.go adapter/vento_qa_dns_admission.go
+          python ../qa/singbox-native-selection-fixture/patch_dns_tcp.py
+          cp ../qa/singbox-native-selection-fixture/dns_tcp.go dns/transport/vento_qa_dns_tcp.go
+          cp ../qa/singbox-native-selection-fixture/dns_tcp_test.go dns/transport/vento_qa_dns_tcp_test.go
           cp ../qa/singbox-native-selection-fixture/admission_test.go protocol/group/vento_qa_selection_test.go
           cp ../qa/singbox-native-selection-fixture/group_route_test.go protocol/group/vento_qa_group_route_test.go
           cp ../qa/singbox-native-selection-fixture/route_test.go route/vento_qa_route_test.go
@@ -253,6 +257,36 @@ jobs:
           assert sum('VENTO_QA_DAEMON_HELD_PASS' in x.get('Output','') for x in entries)==9
           print('PINNED_DAEMON_LIFECYCLE_QA_PASS tests=21 held_retirement=9')
           PYQA
+      - name: Verify actual scoped TCP DNS transport and real explicit detour
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          sha256sum adapter/vento_qa_dns_admission.go dns/transport/vento_qa_dns_tcp.go dns/transport/vento_qa_dns_tcp_test.go ../qa/singbox-native-selection-fixture/patch_dns_tcp.py | tee ../qa-dns-hashes.txt
+          git diff -- dns/transport/tcp.go common/dialer/detour.go > ../qa-dns-diff.txt
+          go test -race -count=10 -timeout 8m -json -run '^TestVentoQAScopedTCPDNS' ./dns/transport | tee ../qa-dns-tcp.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-tcp.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          expected={**{f'TestVentoQAScopedTCPDNS{name}':10 for name in ('Isolation','Denied','LateDial','HeldResponse','WrongResponse')},**{f'TestVentoQAScopedTCPDNS{name}/{mode}':10 for name in ('LateDial','HeldResponse') for mode in ('parent','scope')},**{f'TestVentoQAScopedTCPDNSWrongResponse/{mode}':10 for mode in ('wrong-id','wrong-question','wrong-type','wrong-qr','malformed')}}
+          assert counts==expected,counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for key,n in [('ISOLATION',10),('DENIED',10),('LATE',20),('HELD',20),('WRONG_RESPONSE',50)]:
+            assert sum(f'VENTO_QA_DNS_{key}_PASS' in x.get('Output','') for x in entries)==n
+          print('PINNED_SCOPED_TCP_DNS_QA_PASS tests=140')
+          PYQA
+          go test -race -count=1 -timeout 3m -json -run '^(TestTCPTransportSingleQueryServer|TestTCPTransportProbeEnablesReuse)$' ./dns/transport | tee ../qa-dns-baseline.json
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-dns-baseline.json')]
+          assert {x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x}=={'TestTCPTransportSingleQueryServer','TestTCPTransportProbeEnablesReuse'}
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          print('PINNED_UNSCOPED_TCP_DNS_BASELINE_PASS tests=2')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -268,3 +302,7 @@ jobs:
             qa-daemon-hashes.txt
             qa-daemon-diff.txt
             qa-daemon.json
+            qa-dns-hashes.txt
+            qa-dns-diff.txt
+            qa-dns-tcp.json
+            qa-dns-baseline.json

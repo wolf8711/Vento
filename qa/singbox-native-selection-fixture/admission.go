@@ -26,12 +26,13 @@ type VentoTestMember struct {
 }
 
 type VentoTestScope struct {
-	paths   [][]VentoTestMember
-	retired atomic.Bool
-	mu      sync.Mutex
-	stop    context.Context
-	cancel  context.CancelFunc
-	active  map[*ventoQAOpened]struct{}
+	paths    [][]VentoTestMember
+	retired  atomic.Bool
+	mu       sync.Mutex
+	stop     context.Context
+	cancel   context.CancelFunc
+	active   map[*ventoQAOpened]struct{}
+	dnsGrant *ventoQADNSGrant
 }
 
 type ventoTestScopeKey struct{}
