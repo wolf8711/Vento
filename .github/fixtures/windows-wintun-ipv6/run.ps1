@@ -24,10 +24,12 @@ try {
   $rc=$LASTEXITCODE
   if($rc -ne 0){throw "native fixture failed rc=$rc"}
   $log=Get-Content (Join-Path $out 'results.txt') -Raw
-  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 25 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 18 -or ([regex]::Matches($log,'(?m)^LIVE_PASS ')).Count -ne 3 -or $log -notmatch 'LIVE_DROP_OK' -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 9 -or ([regex]::Matches($log,'(?m)^GUARD_OFF_CONFIRMED\r?$')).Count -ne 2 -or ([regex]::Matches($log,'(?m)^PERMIT_CRASH_PERSISTENT_BLOCK_CONFIRMED')).Count -ne 2 -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
+  if(([regex]::Matches($log,'(?m)^PASS ')).Count -ne 27 -or ([regex]::Matches($log,'(?m)^PACKET ')).Count -ne 19 -or ([regex]::Matches($log,'(?m)^LIVE_PASS ')).Count -ne 3 -or $log -notmatch 'LIVE_DROP_OK' -or ([regex]::Matches($log,'(?m)^DROP_OK ')).Count -ne 10 -or ([regex]::Matches($log,'(?m)^GUARD_OFF_CONFIRMED\r?$')).Count -ne 3 -or ([regex]::Matches($log,'(?m)^PERMIT_CRASH_PERSISTENT_BLOCK_CONFIRMED')).Count -ne 2 -or $log -notmatch 'PERSISTENT_OFF_CONFIRMED' -or $log -notmatch 'ALL_SCOPED_ROUTE_CHECKS_PASS'){throw 'missing exact test evidence'}
+  $overlap='NATIVE_OVERLAPPING_GUARD_RETIREMENT_PASS old_exact_absent=1 new_exact_present=1 scoped_block=1 sibling_unaffected=1 final_off=1'
+  if(([regex]::Matches($log,'(?m)^'+[regex]::Escape($overlap)+'?$')).Count -ne 1){throw 'exact overlap witness missing'}
   $retired='NATIVE_OWNED_RETIREMENT_PASS exact_positive=1 partial_held=1 adapter_absent=1 route_absent=1 address_absent=1 scoped_guard_held=1 off_restored=1'
   if(([regex]::Matches($log,'(?m)^'+[regex]::Escape($retired)+'\r?$')).Count -ne 1){throw 'exact owned retirement evidence missing'}
-  $retirementProbes=@('positive TUN','partial route blocks decoy','partial route B unaffected','partial address blocks decoy','missing adapter blocks decoy','missing adapter B unaffected','OFF restores decoy')
+  $retirementProbes=@('positive TUN','partial route blocks decoy','partial route B unaffected','partial address blocks decoy','missing adapter blocks decoy','missing adapter B unaffected','old guard OFF new guard blocks decoy','old guard OFF B unaffected','OFF restores decoy')
   foreach($label in $retirementProbes) {
     if(([regex]::Matches($log,'(?m)^PASS retirement '+[regex]::Escape($label)+'\r?$')).Count -ne 1){throw "retirement probe missing: $label"}
   }
