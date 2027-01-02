@@ -66,7 +66,24 @@ assert a<switch[0]<b,events
 assert any(e["kind"]=="health" and e["leaf"]=="A" for e in events[:a]),events
 assert any(e["kind"]=="health" and e["leaf"]=="B" for e in events[switch[0]:b]),events
 assert any(e["kind"]=="unavailable" and e["leaf"]=="A" for e in events[switch[0]:b]),events
-assert [e["leaf"] for e in events if e["kind"]=="socks" and e["port"]==38091]==["A","B","B"],events
+traffic_socks=[i for i,e in enumerate(events) if e["kind"]=="socks" and e["port"]==38091]
+assert [events[i]["leaf"] for i in traffic_socks]==["A","B","B","B"],events
+# Require both earlier zero-byte live member observations and the independent
+# peer-side closure of the third held socket without any TLS/application byte.
+live=re.findall(r"PROVIDER_PREPAYLOAD_OBSERVATION peer=([AB]) events=(\d+) zero_byte_events=(\d+) exact_zero=true exact_nonzero=false terminal_matches=true fixture_only=true",log)
+assert [leaf for leaf,_,_ in live]==["A","B"] and all(int(n)>=int(z)>0 for _,n,z in live),live
+ready=re.findall(r"PROVIDER_ZERO_TCP_READY peer=B exact_zero=true events=(\d+) no_tls=true",log)
+assert len(ready)==1 and int(ready[0])>0,ready
+retained="PROVIDER_ZERO_TCP_SIBLING_RETAINED exact_source=true local_open=true no_tls=true"
+retired=re.findall(r"PROVIDER_ZERO_TCP_RETIRED peer=B local_closed=true stale_rejected=true no_tls=true elapsed_ms=(\d+)",log)
+assert log.count(retained)==1 and len(retired)==1 and 0<=int(retired[0])<=5000,retired
+assert log.index("PROVIDER_ZERO_TCP_READY")<log.index(retained)<log.index("PROVIDER_ZERO_TCP_RETIRED"),log
+zero_peer=[(i,e) for i,e in enumerate(events) if e["kind"]=="zero_payload_close"]
+assert len(zero_peer)==1,zero_peer
+zi,ze=zero_peer[0]
+assert ze["leaf"]=="B" and ze["reason"] in {"client_eof","client_reset"} and ze["uplink"]==ze["downlink"]==0 and 0<int(ze["ms"])<7000,ze
+assert traffic_socks[-1]<zi,events
+print("PROVIDER_ZERO_TCP_PEER_CLOSE_PASS exact_zero=1 sibling_retained=1 retired=1 no_payload=1 peer_close="+ze["reason"],"ms="+str(ze["ms"]))
 assert not any(e.get("leaf")=="DIRECT" for e in events),events
 print("PROVIDER_EXACT_SOURCE_FAILOVER_PASS",*w)
 

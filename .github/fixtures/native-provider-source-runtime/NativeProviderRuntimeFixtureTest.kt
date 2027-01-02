@@ -490,6 +490,21 @@ class NativeProviderRuntimeFixtureTest {
             assertFalse("held UDP finished before source retirement",udpDone.await(250,TimeUnit.MILLISECONDS))
             assertFalse("held TCP finished before source retirement",tcpDone.count==0L)
             assertTrue(guard.isCurrent() && service.network()==network)
+            // Hold a third, payload-free TCP socket through sibling refresh
+            // and then retirement. No TLS wrapper nor write is ever created.
+            // The independent SOCKS peer will require zero bytes in both
+            // directions and client-side closure, not just a local flag.
+            val zeroProbe=service.probe(network,target,38091)
+            zeroProbe.requireCurrent()
+            SystemClock.sleep(1200)
+            zeroProbe.requireCurrent()
+            assertTrue(guard.isCurrent() && service.network()==network && service.isLockdownEnabled)
+            val zero=service.freezeLive(zeroProbe.tuple,"vento-member-1")
+            assertEquals(6,zero.size)
+            assertTrue(zero[0]>=zero[1] && zero[1]>0)
+            assertEquals("Exact zero-byte B witness missing",1,zero[2])
+            assertEquals(0,zero[3]);assertEquals(0,zero[4]);assertEquals(0,zero[5])
+            Log.i("ProviderRuntimeFixture","PROVIDER_ZERO_TCP_READY peer=B exact_zero=true events=${zero[0]} no_tls=true")
             // Mutate the other source (including its stored profile IDs) while
             // both exact active sessions are blocked in real network reads.
             // Global raw profile cache changes are not active-source retirement.
@@ -512,6 +527,9 @@ class NativeProviderRuntimeFixtureTest {
             assertFalse("sibling refresh cancelled active TCP",tcpDone.count==0L)
             assertTrue(service.network()==network && NativeProviderFixtureService.sourcePublished)
             assertFalse(NativeProviderFixtureService.sourceRetired)
+            assertFalse(zeroProbe.socket.isClosed)
+            zeroProbe.requireCurrent()
+            Log.i("ProviderRuntimeFixture","PROVIDER_ZERO_TCP_SIBLING_RETAINED exact_source=true local_open=true no_tls=true")
             Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_SIBLING_RETAINED changed_ids=true exact_source=true tcp_held=true udp_held=true same_network=true")
             val heldStart=SystemClock.elapsedRealtime()
             synchronized(SubscriptionMutationLock.lock) {
@@ -520,7 +538,12 @@ class NativeProviderRuntimeFixtureTest {
             assertFalse(guard.isCurrent())
             assertTrue("held UDP not cancelled by source retirement",udpDone.await(5,TimeUnit.SECONDS))
             assertTrue("held TCP not cancelled by source retirement",tcpDone.await(5,TimeUnit.SECONDS))
+            assertTrue("zero-byte TCP still admitted",runCatching { zeroProbe.requireCurrent() }.isFailure)
+            await("zero-byte TCP socket not retired") { zeroProbe.socket.isClosed }
             val heldElapsed=SystemClock.elapsedRealtime()-heldStart
+            assertTrue("zero-byte TCP retirement exceeded bound",heldElapsed<=5000L)
+            Log.i("ProviderRuntimeFixture","PROVIDER_ZERO_TCP_RETIRED peer=B local_closed=true stale_rejected=true no_tls=true elapsed_ms=$heldElapsed")
+            zeroProbe.close()
             heldWorker.join(1000)
             tcpWorker.join(1000)
             heldError.get()?.let{throw AssertionError("held UDP retirement failed",it)}

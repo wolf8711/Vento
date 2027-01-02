@@ -293,12 +293,27 @@ class Socks(socketserver.BaseRequestHandler):
                 s.sendall(b"\x05\x00\x00\x01"+b"\x00"*6)
                 s.settimeout(None);dst.settimeout(None)
                 log(kind="socks",leaf=self.server.leaf,port=port)
+                sent=received=0
+                opened=time.monotonic()
+                def zero_close(reason):
+                    if port==38091 and sent==0 and received==0:
+                        log(kind="zero_payload_close",leaf=self.server.leaf,reason=reason,
+                            uplink=sent,downlink=received,ms=round(1000*(time.monotonic()-opened)))
                 while True:
                     readable,_,_=select.select([s,dst],[],[],8)
-                    if not readable:return
+                    if not readable:
+                        zero_close("timeout")
+                        return
                     for src in readable:
-                        data=src.recv(65536)
-                        if not data:return
+                        try:data=src.recv(65536)
+                        except ConnectionResetError:
+                            zero_close("client_reset" if src is s else "origin_reset")
+                            return
+                        if not data:
+                            zero_close("client_eof" if src is s else "origin_eof")
+                            return
+                        if src is s:sent+=len(data)
+                        else:received+=len(data)
                         (dst if src is s else s).sendall(data)
         except (OSError,EOFError,ValueError):pass
 # Dedicated split-routing peer. No proxy forwarding or external name lookup.
