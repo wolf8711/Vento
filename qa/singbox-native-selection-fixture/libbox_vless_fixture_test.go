@@ -107,7 +107,7 @@ func TestVentoQAVLESSRealLoopbackScopedCommand(t *testing.T) {
 	a, b := qaStartVLESSPeer(t, origin.Listener.Addr().String()), qaStartVLESSPeer(t, origin.Listener.Addr().String())
 	var config string
 	cmd, err := newCommandServerVentoQA(qaCommandHandler{}, nil, func(opts daemon.ServiceOptions) (*daemon.StartedService, error) {
-		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, (*platformInterfaceStub)(nil))
+		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, qaCommandRuntimePlatform{&platformInterfaceStub{}})
 		var started *daemon.StartedService
 		var e error
 		started, config, e = daemon.NewVentoQAVLESSCommandScopedService(opts, a.port(), b.port())
@@ -119,7 +119,7 @@ func TestVentoQAVLESSRealLoopbackScopedCommand(t *testing.T) {
 	defer cmd.Close()
 	// The unchanged ordinary/JNI bridge must still reject this type.
 	bad, denied := newCommandServerVentoQA(qaCommandHandler{}, nil, func(opts daemon.ServiceOptions) (*daemon.StartedService, error) {
-		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, (*platformInterfaceStub)(nil))
+		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, qaCommandRuntimePlatform{&platformInterfaceStub{}})
 		return daemon.NewVentoQACommandScopedService(opts, sha256.Sum256([]byte(config)), [][]adapter.VentoTestMember{{{Tag: "auto", Type: "selector"}, {Tag: "peer-a", Type: "vless"}}})
 	})
 	if denied == nil {
