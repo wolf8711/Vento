@@ -192,7 +192,7 @@ func TestVentoQAScopedUDPDNSIsolation(t *testing.T) {
 func TestVentoQAScopedUDPDNSDenied(t *testing.T) {
 	a, b := newVentoQAUDPPeer(t, "A", "normal"), newVentoQAUDPPeer(t, "B", "normal")
 	ta, sa, la, ma := ventoQAUDPSetup(t, a)
-	tb, sb, lb, mb := ventoQAUDPSetup(t, b)
+	tb, _, lb, mb := ventoQAUDPSetup(t, b)
 	ctx := sa.Context(context.Background())
 	r, e := ta.Exchange(context.Background(), ventoQADNSQuery())
 	ventoQADNSDeny(t, r, e)
