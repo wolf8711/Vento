@@ -351,7 +351,7 @@ func TestVentoQAOrdinaryDoTBaseline(t *testing.T) {
 	r, e := tr.Exchange(ctx, ventoQADNSQuery())
 	ventoQADNSRequire(t, r, e, "A")
 	if p.queries.Load() != 1 || p.invalid.Load() != 0 {
-		t.Fatal("ordinary DoT mismatch")
+		t.Fatalf("ordinary DoT mismatch queries=%d invalid=%d opened=%d closed=%d leaf_dials=%d defaults=%d", p.queries.Load(), p.invalid.Load(), p.opened.Load(), p.closed.Load(), leaf.calls.Load(), m.defaults.Load())
 	}
 	fmt.Println("VENTO_QA_DOT_ORDINARY_PASS")
 }
