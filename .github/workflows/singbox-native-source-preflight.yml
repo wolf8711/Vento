@@ -551,7 +551,10 @@ jobs:
           cp ../qa/singbox-native-selection-fixture/libbox_bridge_test.go experimental/libbox/vento_qa_command_bridge_test.go
           sha256sum daemon/vento_qa_command_bridge.go experimental/libbox/vento_qa_command_bridge_test.go ../qa/singbox-native-selection-fixture/patch_libbox_bridge.py | tee ../qa-command-bridge-hashes.txt
           git diff -- experimental/libbox/command_server.go > ../qa-command-bridge-diff.txt
-          go test -race -count=3 -timeout 5m -json -run '^TestVentoQACommandBridge$' ./experimental/libbox | tee ../qa-command-bridge.json
+          # Pinned upstream libbox uses this exact linker flag for its
+          # runtime/pprof profiling linknames (ordinary group/daemon does not).
+          test "$(git hash-object cmd/internal/build_shared/flags.go)" = 'ad77109c1f0ba8344e2811f5d6ea281f32d06724'
+          go test -race -ldflags=-checklinkname=0 -count=3 -timeout 5m -json -run '^TestVentoQACommandBridge$' ./experimental/libbox | tee ../qa-command-bridge.json
           python - <<'PYQA'
           import json
           entries=[json.loads(line) for line in open('../qa-command-bridge.json')]
