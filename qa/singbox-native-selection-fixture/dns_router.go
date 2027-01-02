@@ -8,6 +8,7 @@ import (
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
+	"reflect"
 )
 
 func ventoQABoundTransport(transport adapter.DNSTransport) bool {
@@ -79,4 +80,10 @@ func VentoQANewDNSRouterFixture(owner context.Context) (*Router, error) {
 	}
 	r.client = nil
 	return r, nil
+}
+
+// Only a Router initialized from the exact owner context is eligible for
+// the QA packet writer grant; a different child of the same scope is not it.
+func (r *Router) VentoQAHijackOwner(owner context.Context) bool {
+	return owner != nil && reflect.ValueOf(owner).Kind() == reflect.Ptr && r.ctx == owner && owner.Err() == nil
 }
