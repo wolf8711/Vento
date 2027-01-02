@@ -342,6 +342,17 @@ func VentoQAHasScope(ctx context.Context) bool {
 	return ok
 }
 
+// A scoped cancellation/denial is not evidence that a provider path failed.
+// In particular URLTest's UDP failure path must not schedule an unscoped
+// health probe or complain about the selected member after admission retired.
+func VentoQAAdmissionCancelled(ctx context.Context, err error) bool {
+	if ctx == nil {
+		return false
+	}
+	bound, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	return ok && (bound.scope.retired.Load() || ctx.Err() != nil || errors.Is(err, ErrVentoTestSelectionDenied))
+}
+
 // Route-only QA seam. The concrete outbound and actual socket are not replaced;
 // the original upstream ConnectionManager keeps its optional dial/packet and
 // bufio interfaces. A scoped static leaf is admitted before dispatch and its

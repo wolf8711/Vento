@@ -109,6 +109,17 @@ jobs:
             p.write_text(s)
           assert total==8
           print('exact group opens patched in disposable QA checkout:',total)
+          # A real cancellation exposed an unscoped URLTest UDP complaint and
+          # automatic health probe. Preserve ordinary selection/retry, but a
+          # cancelled/denied scope is never a provider failure.
+          p=Path('protocol/group/urltest.go'); s=p.read_text()
+          old='s.logger.ErrorContext(ctx, err)'
+          assert s.count(old)==2
+          s=s.replace(old,'if adapter.VentoQAAdmissionCancelled(ctx, err) { return nil, err }\n\t'+old)
+          old='s.group.Touch()'
+          assert s.count(old)==2
+          s=s.replace(old,'if !adapter.VentoQAHasScope(ctx) { s.group.Touch() }')
+          p.write_text(s)
           PYQA
           # Isolated router handoff QA; scope the selected chain before either
           # connection manager call. Early DNS/inbound-detour branches are not

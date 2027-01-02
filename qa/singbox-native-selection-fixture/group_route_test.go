@@ -33,6 +33,9 @@ type ventoQARouteRawNode struct {
 
 func (n *ventoQARouteRawNode) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
 	n.tcp.Add(1)
+	if !d.Addr.IsLoopback() {
+		return nil, errors.New("fixture requires loopback")
+	}
 	c, e := (&net.Dialer{}).DialContext(ctx, "tcp4", d.String())
 	if e != nil {
 		return nil, e
@@ -326,20 +329,31 @@ func TestVentoQAScopedActualGroupConnectionManager(t *testing.T) {
 type ventoQAGroupLateRawNode struct {
 	ventoQARouteRawNode
 	entered, cancelled, release chan struct{}
+	seen                        atomic.Bool
+	unexpected                  atomic.Int32
 }
 
-func (n *ventoQAGroupLateRawNode) hold(ctx context.Context) {
+func (n *ventoQAGroupLateRawNode) hold(ctx context.Context, d M.Socksaddr) error {
+	if !d.Addr.IsLoopback() || !n.seen.CompareAndSwap(false, true) {
+		n.unexpected.Add(1)
+		return errors.New("unexpected late or non-loopback open")
+	}
 	close(n.entered)
 	<-ctx.Done()
 	close(n.cancelled)
 	<-n.release
+	return nil
 }
 func (n *ventoQAGroupLateRawNode) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
-	n.hold(ctx)
+	if e := n.hold(ctx, d); e != nil {
+		return nil, e
+	}
 	return n.ventoQARouteRawNode.DialContext(context.Background(), network, d)
 }
 func (n *ventoQAGroupLateRawNode) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
-	n.hold(ctx)
+	if e := n.hold(ctx, d); e != nil {
+		return nil, e
+	}
 	return n.ventoQARouteRawNode.ListenPacket(context.Background(), d)
 }
 func ventoQAGroupSignal(t *testing.T, ch <-chan struct{}, label string) {
@@ -454,7 +468,9 @@ func TestVentoQAScopedActualGroupLateManager(t *testing.T) {
 						t.Fatal("UDP ingress not closed")
 					}
 				}
-				if late.tcp.Load()+late.udp.Load() != 1 || other.tcp.Load()+other.udp.Load() != 0 {
+				// Observe delayed complaint/probe attempts, all fixture nodes deny non-loopback.
+				time.Sleep(25 * time.Millisecond)
+				if late.unexpected.Load() != 0 || late.tcp.Load()+late.udp.Load() != 1 || other.tcp.Load()+other.udp.Load() != 0 {
 					t.Fatal("unexpected late/fallback opens")
 				}
 			})
