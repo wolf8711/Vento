@@ -1,0 +1,30 @@
+name: Windows native pinned Wintun route-loss QA
+on:
+  push:
+    branches: [qa/windows-ipv4-unicast-loopback]
+    paths:
+      - 'qa/windows-pinned-route/**'
+      - '.github/workflows/windows-pinned-route-qa.yml'
+permissions:
+  contents: read
+jobs:
+  route-loss:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Native exact source and route loss (temporary Wintun adapters only)
+        shell: pwsh
+        run: |
+          $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if(-not $vs){throw 'Visual Studio C++ not available'}
+          & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & ./qa/windows-pinned-route/run.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-pinned-route-${{ github.run_id }}
+          path: ${{ runner.temp }}/wintun-pinned-results
+          if-no-files-found: warn
