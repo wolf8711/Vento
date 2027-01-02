@@ -148,6 +148,9 @@ func ventoQAOpenScope(ctx context.Context, leaf Outbound) (*VentoTestScope, bool
 		return nil, false, ErrVentoTestSelectionDenied
 	}
 	_, group := leaf.(OutboundGroup)
+	if group && leaf.Type() != "selector" && leaf.Type() != "urltest" {
+		return nil, false, ErrVentoTestSelectionDenied
+	}
 	return bound.scope, group, nil
 }
 func (s *VentoTestScope) openContext(parent context.Context) (context.Context, func(), error) {
@@ -201,6 +204,13 @@ func VentoQADial(ctx context.Context, leaf Outbound, network string, destination
 	if err != nil {
 		return nil, err
 	}
+	if route, _ := ctx.Value(ventoQARouteOpenKey{}).(*VentoQARouteOpen); route != nil {
+		if !route.attachLeaf(s, owner) {
+			_ = owner.close()
+			return nil, ErrVentoTestSelectionDenied
+		}
+		return conn, nil
+	}
 	return &ventoQATCP{Conn: conn, owner: owner}, nil
 }
 func VentoQAListenPacket(ctx context.Context, leaf Outbound, destination M.Socksaddr) (net.PacketConn, error) {
@@ -226,6 +236,13 @@ func VentoQAListenPacket(ctx context.Context, leaf Outbound, destination M.Socks
 	owner, err := s.publish(open, conn, cancel)
 	if err != nil {
 		return nil, err
+	}
+	if route, _ := ctx.Value(ventoQARouteOpenKey{}).(*VentoQARouteOpen); route != nil {
+		if !route.attachLeaf(s, owner) {
+			_ = owner.close()
+			return nil, ErrVentoTestSelectionDenied
+		}
+		return conn, nil
 	}
 	return &ventoQAUDP{PacketConn: conn, owner: owner}, nil
 }
@@ -260,6 +277,9 @@ func VentoQABindRoute(ctx context.Context, chain []Outbound) (context.Context, O
 		path = append(path, VentoTestMember{Tag: member.Tag(), Type: member.Type()})
 	}
 	_, group := leaf.(OutboundGroup)
+	if group && leaf.Type() != "selector" && leaf.Type() != "urltest" {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
 	for _, allowed := range bound.scope.paths {
 		if len(allowed) < len(path) || (group && len(allowed) == len(path)) || (!group && len(allowed) != len(path)) {
 			continue
@@ -272,28 +292,13 @@ func VentoQABindRoute(ctx context.Context, chain []Outbound) (context.Context, O
 			}
 		}
 		if matches && !bound.scope.retired.Load() {
-			// Keep real leaf method sets for the actual ConnectionManager. Per-connection
-			// groups retain the prior deliberately narrow wrapper until all group opens
-			// can preserve native concrete protocol method sets as well.
-			if group {
-				return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), &ventoQARouteOutbound{Outbound: leaf}, nil
-			}
+			// Keep actual pinned outbound methods. Group leaf opens are guarded
+			// by the existing audited callsites and the route lifecycle owns
+			// their concrete sockets before handing them back to the group.
 			return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), leaf, nil
 		}
 	}
 	return ctx, nil, ErrVentoTestSelectionDenied
-}
-
-// This wrapper is for isolated loopback fixtures, not a production substitute
-// for parallel network dialers, extended interfaces or custom handlers.
-// It intentionally calls the same actual-open scope guard used by groups.
-type ventoQARouteOutbound struct{ Outbound }
-
-func (o *ventoQARouteOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
-	return VentoQADial(ctx, o.Outbound, network, destination)
-}
-func (o *ventoQARouteOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
-	return VentoQAListenPacket(ctx, o.Outbound, destination)
 }
 
 // QA experiment only: the scoped fixture cannot certify early DNS resolution,
@@ -342,10 +347,47 @@ func VentoQAHasScope(ctx context.Context) bool {
 // bufio interfaces. A scoped static leaf is admitted before dispatch and its
 // raw result plus ingress are registered before handshake/payload publication.
 // This does not certify kernel in-flight transmission or custom handlers.
+type ventoQARouteOpenKey struct{}
 type VentoQARouteOpen struct {
 	scope  *VentoTestScope
 	cancel func()
+	group  bool
+	mu     sync.Mutex
+	closed bool
+	leaf   *ventoQAOpened
 }
+
+func (o *VentoQARouteOpen) attachLeaf(scope *VentoTestScope, owner *ventoQAOpened) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// Pinned URLTest/selector/ordered/RR retry opens one successful leaf.
+	// Unexpected additional successful opens are denied, not hidden/leaked.
+	if o.closed || !o.group || scope != o.scope || scope.retired.Load() || o.leaf != nil {
+		return false
+	}
+	o.leaf = owner
+	return true
+}
+func (o *VentoQARouteOpen) cancelRoute() {
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return
+	}
+	o.closed = true
+	leaf := o.leaf
+	o.mu.Unlock()
+	o.cancel()
+	if leaf != nil {
+		_ = leaf.close()
+	}
+}
+func (o *VentoQARouteOpen) hasLeaf() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return !o.closed && (!o.group || o.leaf != nil)
+}
+
 type ventoQARoutePair struct{ remote, ingress io.Closer }
 
 func (p *ventoQARoutePair) Close() error { return errors.Join(p.remote.Close(), p.ingress.Close()) }
@@ -353,29 +395,31 @@ func VentoQABeginRouteOpen(ctx context.Context, dialer N.Dialer) (context.Contex
 	if !VentoQAHasScope(ctx) {
 		return ctx, nil, nil
 	}
-	if _, ok := dialer.(*ventoQARouteOutbound); ok { // existing guarded per-connection group methods
-		return ctx, nil, nil
-	}
+
 	leaf, ok := dialer.(Outbound)
 	if !ok {
 		return ctx, nil, ErrVentoTestSelectionDenied
 	}
 	scope, group, err := ventoQAOpenScope(ctx, leaf)
-	if err != nil || scope == nil || group {
+	if err != nil || scope == nil {
 		return ctx, nil, ErrVentoTestSelectionDenied
 	}
 	open, cancel, err := scope.openContext(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
-	return open, &VentoQARouteOpen{scope: scope, cancel: cancel}, nil
+	o := &VentoQARouteOpen{scope: scope, cancel: cancel, group: group}
+	if group {
+		open = context.WithValue(open, ventoQARouteOpenKey{}, o)
+	}
+	return open, o, nil
 }
 func (o *VentoQARouteOpen) Finish(ctx context.Context, remote, ingress io.Closer, onClose N.CloseHandlerFunc, err error) (N.CloseHandlerFunc, error) {
 	if o == nil {
 		return onClose, err
 	}
-	if err != nil || remote == nil || ingress == nil {
-		o.cancel()
+	if err != nil || remote == nil || ingress == nil || !o.hasLeaf() {
+		o.cancelRoute()
 		if remote != nil {
 			_ = remote.Close()
 		}
@@ -384,7 +428,7 @@ func (o *VentoQARouteOpen) Finish(ctx context.Context, remote, ingress io.Closer
 		}
 		return onClose, err
 	}
-	owner, err := o.scope.publish(ctx, &ventoQARoutePair{remote: remote, ingress: ingress}, o.cancel)
+	owner, err := o.scope.publish(ctx, &ventoQARoutePair{remote: remote, ingress: ingress}, o.cancelRoute)
 	if err != nil {
 		return onClose, err
 	}
