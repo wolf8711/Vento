@@ -297,7 +297,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
             title = display.title,
             description = display.description,
             announceUrl = display.announceUrl,
-            supportEmail = safeProviderSupportEmail(firstHeader(headers, "support-email") ?: metadata["support-email"]),
+            supportEmail = safeProviderSupportEmail(preferredProviderDirective(headers, metadata, "support-email")),
             supportUrl = safeWebUrl(firstHeader(headers, "support-url") ?: metadata["support-url"]),
             webPageUrl = safeWebUrl(firstHeader(headers, "profile-web-page-url", "web-page-url", "homepage") ?: metadata["profile-web-page-url"] ?: metadata["homepage"]),
             renewUrl = safeWebUrl(firstHeader(headers, "renew-url", "payment-url", "subscription-renew-url", "subscription-payment-url")
@@ -317,7 +317,7 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
             responseFormat = classifyResponseFormat(payload),
             detectedUriCount = schemes.values.sum(),
             detectedUriSchemes = schemes,
-            providerSortMode = providerSortMode(firstHeader(headers, "sort-order", "subscriptions-sort-type") ?: metadata["sort-order"] ?: metadata["subscriptions-sort-type"])
+            providerSortMode = providerSortMode(preferredProviderDirective(headers, metadata, "sort-order", "subscriptions-sort-type"))
         )
     }
 
@@ -339,6 +339,17 @@ class VlessSubscriptionClient internal constructor(private val binding: Subscrip
         names.asSequence().mapNotNull { headers[it] }.map { it.trim() }
             .firstOrNull { it.isNotBlank() && it.length <= 2048 }
 
+
+    /** An explicit provider header, even empty or invalid, supersedes an inline
+     * recommendation/contact. Never revive stale inline data when the provider
+     * has withdrawn a directive in its current response. Keep aliases ordered. */
+    private fun preferredProviderDirective(headers: Headers, metadata: Map<String, String>, vararg names: String): String? {
+        for (name in names) {
+            val raw = headers[name] ?: continue
+            return raw.trim().takeIf { it.length <= 2048 }
+        }
+        return names.firstNotNullOfOrNull { metadata[it] }
+    }
 
     /** Keep server-controlled Content-Type values out of persistent diagnostics. */
     private fun normalizeContentType(raw: String?): String? {
