@@ -567,24 +567,43 @@ class VpnReleaseSmokeTest {
                 val switches = row.findObjects(By.checkable(true))
                 return switches.singleOrNull()
             }
+            // Wait for the vertical list's actual control to settle after a
+            // swipe. Accessibility can expose an in-flight LazyColumn node;
+            // the first touch during a fling merely stops scrolling.
             val findDeadline = SystemClock.elapsedRealtime() + 8_000
-            var switchNode = findSwitch()
-            while (switchNode == null && SystemClock.elapsedRealtime() < findDeadline) {
-                SystemClock.sleep(100)
-                switchNode = findSwitch()
+            var previousBounds: android.graphics.Rect? = null
+            var stableSince = 0L
+            var switchNode: androidx.test.uiautomator.UiObject2? = null
+            while (SystemClock.elapsedRealtime() < findDeadline) {
+                val candidate = findSwitch()
+                val rect = candidate?.visibleBounds
+                val safe = rect != null && rect.width() > 0 && rect.height() > 0 &&
+                    rect.centerY() in (device.displayHeight / 10)..(device.displayHeight * 4 / 5)
+                if (safe && rect == previousBounds) {
+                    if (SystemClock.elapsedRealtime() - stableSince >= 700) {
+                        switchNode = candidate
+                        break
+                    }
+                } else {
+                    stableSince = SystemClock.elapsedRealtime()
+                    previousBounds = if (safe) rect else null
+                }
+                SystemClock.sleep(150)
             }
             val item = switchNode ?: run {
                 val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
-                fail("Missing checkable live-traffic switch; " + hierarchy.toString("UTF-8").take(22000))
+                fail("Missing settled checkable live-traffic switch; " + hierarchy.toString("UTF-8").take(22000))
                 error("unreachable")
             }
             assertTrue("Unexpected switch state before clicking", item.isChecked == !expected)
             assertEquals(!expected, layout.getBoolean("live_traffic", !expected))
+            assertTrue("Actual switch must be enabled and clickable", item.isEnabled && item.isClickable)
             val bounds = item.visibleBounds
-            assertTrue("Exact switch visible inside viewport: $bounds",
-                bounds.width() > 0 && bounds.height() > 0 &&
-                    bounds.centerY() in 1 until device.displayHeight)
-            assertTrue("Tap actual switch at $bounds", device.click(bounds.centerX(), bounds.centerY()))
+            android.util.Log.i("VentoUiSmoke", "LIVE_TRAFFIC_TAP target=$bounds expected=$expected package=${device.currentPackageName}")
+            // UiObject2.click injects a physical gesture at the validated
+            // control. No semantic action, preference write, or silent retry.
+            item.click()
+            device.waitForIdle()
             val deadline = SystemClock.elapsedRealtime() + 5000
             while (layout.getBoolean("live_traffic", !expected) != expected &&
                 SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
