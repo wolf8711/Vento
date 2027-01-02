@@ -475,6 +475,42 @@ jobs:
           assert sum('VENTO_QA_DOT_ORDINARY_PASS query=1 probe_A=1 probe_AAAA=1 sockets=2 defaults=0' in x.get('Output','') for x in entries)==10
           print('PINNED_ORDINARY_DOT_QA_PASS tests=10')
           PYQA
+      - name: Reproduce and correct pinned ordinary DNS hijack callback capacity
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          cp ../qa/singbox-native-selection-fixture/dns_hijack_capacity_test.go route/vento_qa_dns_hijack_capacity_test.go
+          sha256sum route/vento_qa_dns_hijack_capacity_test.go ../qa/singbox-native-selection-fixture/patch_dns_hijack_capacity.py | tee ../qa-dns-hijack-hashes.txt
+          set +e
+          go test -race -count=1 -timeout 3m -json -run '^TestVentoQAOrdinaryHijackCallbackCapacity$' ./route | tee ../qa-dns-hijack-before.json
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -ne 0
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-dns-hijack-before.json')]
+          assert [x['Test'] for x in entries if x.get('Action')=='fail' and 'Test' in x]==['TestVentoQAOrdinaryHijackCallbackCapacity']
+          assert sum('QA_HIJACK_EARLY_CAPACITY_RELEASE stage=callback' in x.get('Output','') for x in entries)==1
+          print('PINNED_ORDINARY_HIJACK_REPRODUCED')
+          PYQA
+          python ../qa/singbox-native-selection-fixture/patch_dns_hijack_capacity.py
+          git diff -- route/dns.go > ../qa-dns-hijack-diff.txt
+          go test -race -count=10 -timeout 5m -json -run '^TestVentoQAOrdinaryHijack' ./route | tee ../qa-dns-hijack-after.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-hijack-after.json')]
+          p='TestVentoQAOrdinaryHijack'
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          assert counts=={p+'CallbackCapacity':10,p+'CancelledCallback':10,p+'CancelledCallback/caller':10,p+'CancelledCallback/owner':10},counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_HIJACK_CAPACITY_PASS callbacks=2 writes=1 dropped=2 duplicate=0 UDP=1' in x.get('Output','') for x in entries)==10
+          assert sum('VENTO_QA_HIJACK_CANCEL_PASS' in x.get('Output','') for x in entries)==20
+          print('PINNED_ORDINARY_HIJACK_QA_PASS tests=40')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -512,3 +548,7 @@ jobs:
             qa-dns-tls-diff.txt
             qa-dns-tls.json
             qa-dns-tls-baseline.json
+            qa-dns-hijack-hashes.txt
+            qa-dns-hijack-before.json
+            qa-dns-hijack-diff.txt
+            qa-dns-hijack-after.json
