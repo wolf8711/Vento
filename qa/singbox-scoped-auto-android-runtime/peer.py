@@ -3,6 +3,8 @@ the peer never resolves a name or forwards to any external destination."""
 import json,re,socket,socketserver,ssl,sys,threading,time
 from pathlib import Path
 out=Path(sys.argv[1])
+DELAY_MS=int(sys.argv[4])
+assert DELAY_MS in (250,1500)
 ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(sys.argv[2],sys.argv[3])
 lock=threading.Lock()
@@ -45,8 +47,10 @@ def serve_health(raw,label):
     lines=buf.split(b"\r\n")
     if lines[0]!=b"HEAD /health HTTP/1.1" or b"Host: 127.0.0.1:38092" not in lines:
         log(kind="bad_request",leaf=label,port=38092);return
-    if label=="B":time.sleep(0.25)
-    log(kind="health_header",leaf=label,port=38092)
+    start=time.monotonic_ns()
+    if label=="B":time.sleep(DELAY_MS/1000)
+    duration=(time.monotonic_ns()-start)//1_000_000
+    log(kind="health_header",leaf=label,port=38092,duration_ms=duration,configured_delay_ms=DELAY_MS if label=="B" else 0)
     raw.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
 class Vless(socketserver.BaseRequestHandler):
     def handle(self):

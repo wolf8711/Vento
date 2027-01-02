@@ -63,14 +63,34 @@ class ScopedBindingRuntimeFixtureTest {
         }
     }
 
-    private fun awaitStatus(service:ScopedBindingFixtureService,expected:String) {
+    private fun awaitStatus(service:ScopedBindingFixtureService,expected:String,stage:String) {
         val deadline=SystemClock.elapsedRealtime()+9000
+        fun fields(state:String)=state.split(":")
+        fun complete(state:String):Boolean {
+            val f=fields(state)
+            return f.size==7 && f[4].toIntOrNull()!=null && f[5].toIntOrNull()!=null && f[6].toIntOrNull()!=null
+        }
+        fun matches(state:String):Boolean {
+            if(!complete(state))return false
+            val f=fields(state)
+            if(f.take(4).joinToString(":")!=expected)return false
+            val a=f[4].toInt();val b=f[5].toInt();val c=f[6].toInt()
+            return if(stage=="start") a>=0 && b>=0 && c==-1 && a+1<b
+                   else a==-1 && b>=0 && c==-1
+        }
         var state=service.autoStatus()
-        while(state!=expected && SystemClock.elapsedRealtime()<deadline){
+        var loggedComplete=false
+        while(!matches(state) && SystemClock.elapsedRealtime()<deadline){
+            if(!loggedComplete && complete(state) && fields(state)[5].toInt()>=0 &&
+                (stage!="start" || fields(state)[4].toInt()>=0)) {
+                Log.i("ScopedBindingFixture","SCOPED_AUTO_FIRST_COMPLETE stage=$stage value=$state")
+                loggedComplete=true
+            }
             SystemClock.sleep(50)
             state=service.autoStatus()
         }
-        assertEquals("native health selection",expected,state)
+        Log.i("ScopedBindingFixture","SCOPED_AUTO_METRICS stage=$stage value=$state")
+        assertTrue("native health selection and measured rank expected=$expected actual=$state",matches(state))
     }
 
     @Test fun realNativeScopeTUN() {
@@ -97,7 +117,7 @@ class ScopedBindingRuntimeFixtureTest {
             val net=checkNotNull(service.network())
             assertTrue(cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true)
             assertTrue(service.isAlwaysOn && service.isLockdownEnabled && policy("READ"))
-            awaitStatus(service,"peer-a:true:true:false")
+            awaitStatus(service,"peer-a:true:true:false","start")
             val nonce=UUID.randomUUID().toString().replace("-","")
             val denied=UUID.randomUUID().toString().replace("-","")
             val reply=request(net,tls,38090,nonce)
@@ -109,7 +129,7 @@ class ScopedBindingRuntimeFixtureTest {
             // The first authenticated TLS response was sent only after the
             // host closed the A listener. The native root must remeasure.
             service.autoRecheck()
-            awaitStatus(service,"peer-b:false:true:false")
+            awaitStatus(service,"peer-b:false:true:false","recheck")
             val again=UUID.randomUUID().toString().replace("-","")
             val reply2=request(net,tls,38090,again)
             assertTrue(reply2.startsWith("HTTP/1.1 200 OK\r\n") && reply2.endsWith("B:$again"))

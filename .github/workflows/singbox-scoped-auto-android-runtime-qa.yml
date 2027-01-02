@@ -1,4 +1,4 @@
-name: Disposable Vento scoped AUTO JNI and TUN QA
+name: Disposable Vento scoped AUTO JNI and TUN measured QA
 on:
   push:
     branches: [qa/singbox-native-admission-source]
@@ -10,17 +10,19 @@ permissions:
   actions: read
 jobs:
   scope-tun:
-    name: Scoped libbox JNI actual TUN API ${{ matrix.api }}
+    name: Scoped libbox JNI TUN API ${{ matrix.api }} delay ${{ matrix.delay }}ms
     strategy:
       fail-fast: false
       matrix:
         api: [29, 33, 36]
+        delay: [250, 1500]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       VENTO_RUNTIME_SMOKE: 'true'
       VENTO_NATIVE_PROVIDER_RUNTIME_FIXTURE: 'true'
       FIXTURE_API: ${{ matrix.api }}
+      FIXTURE_DELAY: ${{ matrix.delay }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,7 +43,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: vento-scoped-auto-android-binding-qa-x86_64
-          run-id: 53303311237
+          run-id: 53305453488
           github-token: ${{ github.token }}
           path: core-evidence
       - name: Verify exact binding and create isolated QA APKs
@@ -51,8 +53,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C android-source rev-parse HEAD)" = bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
-          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18468217418 --jq '.digest')" = sha256:f343d6b06734306e72200c1de6530238f4683185b2bd6c591779b02fcf7c96f7
-          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18468217418 --jq '.workflow_run.head_sha')" = bd6ee596917691426217def9748988f771f85edf
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18469301519 --jq '.digest')" = sha256:d38a1512b88eea5b635c081086924ce33f5a416495d1b20abeeae6f0308a2625
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18469301519 --jq '.workflow_run.head_sha')" = 7d6d36acf850ae2da0f6ce5494544cc8ee67c338
           (cd core-evidence && sha256sum --check SHA256SUMS)
           grep -Fx 'VENTO_SCOPED_AUTO_QA_ANDROID_BINDING_PASS abi=x86_64 variants=2' core-evidence/binding-result.txt
           # The binding build logged SHA256 of classes.jar, not the containing AAR.
@@ -105,7 +107,7 @@ jobs:
           trap cleanup EXIT
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
           CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
-          python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
+          python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" "$FIXTURE_DELAY" > "$fix/peer.log" 2>&1 &
           hp=$!
           for i in {1..50}; do kill -0 "$hp"; if grep -Fxq READY "$fix/peer.log"; then break; fi; sleep 0.1; done
           grep -Fx READY "$fix/peer.log"
@@ -141,11 +143,11 @@ jobs:
           timeout 120 adb shell am instrument -w -r -e class com.vento.vpn.platform.ScopedBindingRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
           adb logcat -d -s ScopedBindingFixture:I > "$fix/fixture-log.txt"
           grep -F 'OK (1 test)' "$fix/instrument.txt"
-          python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
+          python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" "$FIXTURE_DELAY" | tee "$fix/verification.txt"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: scoped-auto-android-tun-api${{ matrix.api }}-${{ github.run_id }}
+          name: scoped-auto-android-tun-api${{ matrix.api }}-delay${{ matrix.delay }}-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/scoped-runtime-evidence/*.jsonl
             ${{ runner.temp }}/scoped-runtime-evidence/*.txt
