@@ -95,7 +95,8 @@ for transport in ('ws','grpc','httpupgrade','xhttp-h2','xhttp-h1'):
 print('PROBE_WITNESS_PASS exact GET/HEAD/status/redirect and no forbidden request',flush=True)
 PROBE_WITNESS
 grep -Fx 'PASS Provider AWG inventory and inert routing entries' "$LAB/instrumentation.log"
-test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 70
+test "$(grep -c '^PASS ' "$LAB/user-app.log")" = 71
+grep -Fx 'PASS Indented provider metadata and bounded double envelope preserve rows' "$LAB/user-app.log"
 grep -Fx 'SOURCE_PING_OVERRIDE_PASS inherited=1 head=1 get=1 cancel=1 persisted=1 stale=1 policy=1 exact=2' "$LAB/user-app.log"
 grep -Fx 'XRAY_SOURCE_ICMP_UI_PASS source=1 global=1 persisted=1 method_isolation=1 exact=2' "$LAB/user-app.log"
 if [[ "$PHYSICAL_DNS_TEST" = 1 ]]; then
