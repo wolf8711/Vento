@@ -318,6 +318,31 @@ jobs:
           assert sum('VENTO_QA_DNS_WIRE_PACKING_PASS' in x.get('Output','') for x in entries)==30
           print('PINNED_DNS_WIRE_PACKING_QA_PASS tests=40')
           PYQA
+      - name: Verify actual source-bound DNS Router entry
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          python ../qa/singbox-native-selection-fixture/patch_dns_router.py
+          cp ../qa/singbox-native-selection-fixture/dns_router.go dns/vento_qa_dns_router.go
+          cp ../qa/singbox-native-selection-fixture/dns_router_test.go dns/transport/vento_qa_dns_router_test.go
+          sha256sum dns/vento_qa_dns_router.go dns/transport/vento_qa_dns_router_test.go ../qa/singbox-native-selection-fixture/patch_dns_router.py | tee ../qa-dns-router-hashes.txt
+          git diff -- dns/router.go > ../qa-dns-router-diff.txt
+          go test -race -count=10 -timeout 8m -json -run '^TestVentoQAScopedDNSRouter' ./dns/transport | tee ../qa-dns-router.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-router.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          p='TestVentoQAScopedDNSRouter'
+          assert counts=={**{p+name:10 for name in ('Isolation','Denied','ReverseMapping','Retirement')},**{p+'Retirement/'+stage+'-'+mode:10 for stage in ('dial','response') for mode in ('caller','owner','scope')}},counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for key,n in [('ISOLATION',10),('DENIED',10),('REVERSE',10),('RETIRED',60)]:
+            assert sum(f'VENTO_QA_DNS_ROUTER_{key}_PASS' in x.get('Output','') for x in entries)==n
+          print('PINNED_SCOPED_DNS_ROUTER_QA_PASS tests=100')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -339,3 +364,6 @@ jobs:
             qa-dns-baseline.json
             qa-dns-wire-before.json
             qa-dns-wire-after.json
+            qa-dns-router-hashes.txt
+            qa-dns-router-diff.txt
+            qa-dns-router.json

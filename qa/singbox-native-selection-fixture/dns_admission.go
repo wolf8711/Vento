@@ -81,7 +81,7 @@ func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.D
 	if g == nil && !scoped {
 		return ctx, nil, false, nil
 	}
-	if !scoped || g == nil || bound.scope != g.scope || len(bound.path) != 0 || ctx.Err() != nil || g.transport != transport || g.detour != detour || g.endpoint != endpoint {
+	if !scoped || g == nil || bound.scope != g.scope || len(bound.path) != 0 || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || g.transport != transport || g.detour != detour || g.endpoint != endpoint {
 		return ctx, nil, true, ErrVentoTestSelectionDenied
 	}
 	s := g.scope
@@ -113,7 +113,7 @@ func (b *VentoQADNSBinding) Begin(ctx context.Context, transport any, detour N.D
 	return context.WithValue(routed, ventoQADNSLeaseKey{}, l), l, true, nil
 }
 func (l *VentoQADNSLease) Valid() bool {
-	return l != nil && !l.done.Load() && l.ctx.Err() == nil && !l.grant.scope.retired.Load()
+	return l != nil && !l.done.Load() && l.ctx.Err() == nil && !ventoQADNSOwnerCancelled(l.ctx) && !l.grant.scope.retired.Load()
 }
 
 // Completion is the response acceptance fence. No callback is invoked while
@@ -125,7 +125,7 @@ func (l *VentoQADNSLease) Finish(err error) error {
 	}
 	s := l.grant.scope
 	s.mu.Lock()
-	if s.retired.Load() || l.ctx.Err() != nil || s.dnsGrant != l.grant || !l.grant.busy {
+	if s.retired.Load() || l.ctx.Err() != nil || ventoQADNSOwnerCancelled(l.ctx) || s.dnsGrant != l.grant || !l.grant.busy {
 		err = ErrVentoTestSelectionDenied
 	}
 	l.grant.busy = false
@@ -152,4 +152,44 @@ func VentoQADNSDetourDial(ctx context.Context, detour N.Dialer, tag string, leaf
 		return nil, ErrVentoTestSelectionDenied
 	}
 	return VentoQADial(ctx, leaf, network, endpoint)
+}
+
+// Router uses this only as an exact source/grant identity check. It cannot
+// acquire the transport lease or authorize alternate/default DNS.
+func VentoQADNSRouterValidate(ctx context.Context, transport DNSTransport) error {
+	if ctx == nil || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || !ventoQAExactPointer(transport) {
+		return ErrVentoTestSelectionDenied
+	}
+	bound, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if !ok || bound.scope == nil || len(bound.path) != 0 {
+		return ErrVentoTestSelectionDenied
+	}
+	s := bound.scope
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retired.Load() || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || s.dnsGrant == nil || s.dnsGrant.transport != transport {
+		return ErrVentoTestSelectionDenied
+	}
+	return nil
+}
+
+// This is deny-only on the ordinary router path. The exact grant (not this
+// method or a reported tag) is the scoped authority.
+func (b *VentoQADNSBinding) Bound() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.grant != nil
+}
+
+// Retain the actual owner context as a synchronous cancellation witness;
+// AfterFunc wakes blocked I/O, but a delayed cancellation callback must not
+// authorize a late dial or response.
+type ventoQADNSOwnerKey struct{}
+
+func VentoQADNSWithOwner(ctx, owner context.Context) context.Context {
+	return context.WithValue(ctx, ventoQADNSOwnerKey{}, owner)
+}
+func ventoQADNSOwnerCancelled(ctx context.Context) bool {
+	owner, ok := ctx.Value(ventoQADNSOwnerKey{}).(context.Context)
+	return ok && owner.Err() != nil
 }

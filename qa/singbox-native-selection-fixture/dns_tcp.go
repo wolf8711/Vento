@@ -68,3 +68,5 @@ func (t *TCPTransport) ventoQAExchange(ctx context.Context, l *adapter.VentoQADN
 	}
 	return response, nil
 }
+
+func (t *TCPTransport) VentoQADNSBound() bool { return t.ventoQABinding.Bound() }

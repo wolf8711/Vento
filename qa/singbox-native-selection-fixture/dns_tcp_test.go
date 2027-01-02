@@ -113,7 +113,7 @@ func (p *ventoQADNSPeer) serve(conn net.Conn) {
 	if e := q.Unpack(wireQuery); e != nil {
 		return
 	}
-	if q.Id != 500 || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qtype != mDNS.TypeTXT {
+	if q.Id != 500 || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || (p.mode == "router-a" && q.Question[0].Qtype != mDNS.TypeA || p.mode != "router-a" && q.Question[0].Qtype != mDNS.TypeTXT) {
 		return
 	}
 	p.queries.Add(1)
@@ -125,6 +125,9 @@ func (p *ventoQADNSPeer) serve(conn net.Conn) {
 	r := new(mDNS.Msg)
 	r.SetReply(q)
 	r.Answer = []mDNS.RR{&mDNS.TXT{Hdr: mDNS.RR_Header{Name: q.Question[0].Name, Rrtype: mDNS.TypeTXT, Class: mDNS.ClassINET, Ttl: 1}, Txt: []string{p.label}}}
+	if p.mode == "router-a" {
+		r.Answer = []mDNS.RR{&mDNS.A{Hdr: mDNS.RR_Header{Name: q.Question[0].Name, Rrtype: mDNS.TypeA, Class: mDNS.ClassINET, Ttl: 60}, A: net.ParseIP("192.0.2.25")}}
+	}
 	switch p.mode {
 	case "wrong-id":
 		r.Id++
