@@ -27,6 +27,24 @@ class ProviderMetadataPrecedenceTest {
         assertEquals("previous@example.org", alias.supportEmail)
     }
 
+    @Test fun outerProviderEnvelopeWinsWithoutLosingNestedServerRows() {
+        val first = "vless://123e4567-e89b-12d3-a456-426614174000@first.example:443?security=tls#First"
+        val second = "vless://123e4567-e89b-12d3-a456-426614174000@second.example:443?security=tls#Second"
+        val inner = "#profile-title: Old label\n#sort-order: alphabet\n#support-email: old@example.org\n$first\n$second"
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(inner.toByteArray())
+        val outer = "  #profile-title: Current label\n#sort-order: ping\n#support-email: current@example.org\n$encoded"
+        val doubleWrapped = java.util.Base64.getEncoder().encodeToString(outer.toByteArray())
+        for (payload in listOf(outer, doubleWrapped)) {
+            val parsed = VpnSubscriptionParser.parseDetailed(payload)
+            assertEquals(listOf("First", "Second"), parsed.entries.map { it.second.name })
+            assertEquals("Current label", parsed.metadata["profile-title"])
+            val display = client.metadataFromPayload(payload)
+            assertEquals("Current label", display.title)
+            assertEquals("current@example.org", display.supportEmail)
+            assertEquals(2, display.providerSortMode)
+        }
+    }
+
     @Test fun explicitBlankOrMalformedHeaderWithdrawsInlineDirective() {
         for ((mail, sort) in listOf("" to "", "bad\u0040" to "unknown", "x".repeat(2049) to "x".repeat(2049))) {
             val result = client.metadataFromPayload(body, Headers.Builder()

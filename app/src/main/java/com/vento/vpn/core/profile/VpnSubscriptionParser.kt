@@ -311,7 +311,12 @@ object VpnSubscriptionParser {
                 if (line.isEmpty()) return@forEach
                 val directive = Regex("^#([a-z0-9-]+)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE).matchEntire(line)
                 when {
-                    directive != null -> metadata[directive.groupValues[1].lowercase()] = decodeMetaValue(directive.groupValues[2].trim())
+                    directive != null -> {
+                        val key = directive.groupValues[1].lowercase()
+                        // Outer provider envelope is the current publication.
+                        // A nested body may contain older metadata for the same key.
+                        if (key !in metadata) metadata[key] = decodeMetaValue(directive.groupValues[2].trim())
+                    }
                     line.startsWith("happ://routing/", ignoreCase = true) -> routing += line
                     Regex("(?i)^(?:incy)?://(?:autorouting/|routing/|onadd/).+").matches(line) ||
                         Regex("(?i)^happ://(?:autorouting/|onadd/).+").matches(line) -> externalRouting += line
