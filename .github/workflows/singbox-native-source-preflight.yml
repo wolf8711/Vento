@@ -127,6 +127,12 @@ jobs:
           old='outbound := chain[len(chain)-1]'
           assert s.count(old)==2
           s=s.replace(old,'outbound := qaOutbound')
+          for signature in [
+            'func (r *Router) routeConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) error {',
+            'func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, metadata adapter.InboundContext, onClose N.CloseHandlerFunc) error {',
+          ]:
+            assert s.count(signature)==1
+            s=s.replace(signature,signature+'\n\tctx, scopeErr := adapter.VentoQABindIngress(r.ctx, ctx)\n\tif scopeErr != nil { return scopeErr }')
           # Explicitly deny the currently unsupported scoped early paths.
           # This is not a DNS implementation or a pre-match/TUN/system proof.
           for old,extra,count in [

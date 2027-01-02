@@ -61,7 +61,7 @@ func TestVentoQAScopedRouterStaticTCP(t *testing.T) {
 	var hits atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(204) }))
 	defer origin.Close()
-	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped"} {
+	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped", "owner-bound", "foreign-owner", "owner-retired", "owner-cancelled", "owner-explicit"} {
 		typ := "socks"
 		if mode == "implicit-direct" || mode == "explicit-direct" {
 			typ = "direct"
@@ -77,13 +77,11 @@ func TestVentoQAScopedRouterStaticTCP(t *testing.T) {
 			scope.Retire()
 		}
 		bg := context.Background()
-		ctx := scope.Context(bg)
-		if mode == "unscoped" {
-			ctx = bg
-		}
+		ctx, ownerCtx, clean := ventoQARouteContexts(bg, scope, path, mode)
+		defer clean()
 		logger := log.NewNOPFactory().NewLogger("vento-qa")
 		manager := NewConnectionManager(service.ContextWithPtr(bg, urltest.NewHistoryStorage()), logger)
-		router := &Router{ctx: bg, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
+		router := &Router{ctx: ownerCtx, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
 		client, server := net.Pipe()
 		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
 		_ = server.SetDeadline(time.Now().Add(2 * time.Second))
@@ -92,7 +90,7 @@ func TestVentoQAScopedRouterStaticTCP(t *testing.T) {
 		go func() {
 			router.RouteConnectionEx(ctx, server, adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:443"), Domain: "fixture.invalid"}, N.OnceClose(func(err error) { finish <- err }))
 		}()
-		allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped"
+		allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped" || mode == "owner-bound" || mode == "owner-explicit"
 		_, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: keep-alive\r\n\r\n")
 		if !allow {
 			select {
@@ -132,7 +130,7 @@ func TestVentoQAScopedRouterStaticTCP(t *testing.T) {
 		scope.Retire()
 		manager.CloseAll()
 	}
-	fmt.Println("VENTO_QA_ROUTE_PASS static_tcp allowed_http204=3 denied_before_dial=3 retired_closed=2 unscoped_control=1")
+	fmt.Println("VENTO_QA_ROUTE_PASS static_tcp allowed_http204=5 denied_before_dial=6 retired_closed=4 unscoped_control=1 owner_bound=2 foreign_rejected=1")
 }
 
 // Static UDP handoff with the real resolver, scoped wrapper and localhost
@@ -216,7 +214,7 @@ func (p *ventoQARoutePacketIngress) WritePacket(buffer *buf.Buffer, _ M.Socksadd
 // Actual pinned router -> static selector -> packet ConnectionManager copy
 // loops; an independent UDP endpoint observes each payload and returns an echo.
 func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
-	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped"} {
+	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped", "owner-bound", "foreign-owner", "owner-retired", "owner-cancelled", "owner-explicit"} {
 		func() {
 			peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
 			if err != nil {
@@ -252,14 +250,12 @@ func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
 				scope.Retire()
 			}
 			bg := context.Background()
-			ctx := scope.Context(bg)
-			if mode == "unscoped" {
-				ctx = bg
-			}
+			ctx, ownerCtx, clean := ventoQARouteContexts(bg, scope, path, mode)
+			defer clean()
 			logger := log.NewNOPFactory().NewLogger("vento-qa-udp")
 			manager := NewConnectionManager(service.ContextWithPtr(bg, urltest.NewHistoryStorage()), logger)
 			defer manager.CloseAll()
-			router := &Router{ctx: bg, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
+			router := &Router{ctx: ownerCtx, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
 			ingress := &ventoQARoutePacketIngress{PacketConn: SBufio.NewPacketConn(inbound), target: M.ParseSocksaddr(peer.LocalAddr().String()), client: M.ParseSocksaddr(client.LocalAddr().String())}
 			// Queue a real payload before routing, including for denied cases.
 			if _, err = client.WriteTo([]byte("ROUTED-UP"), inbound.LocalAddr()); err != nil {
@@ -267,7 +263,7 @@ func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
 			}
 			finish := make(chan error, 1)
 			router.RoutePacketConnectionEx(ctx, ingress, adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:443"), Domain: "fixture.invalid"}, N.OnceClose(func(err error) { finish <- err }))
-			allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped"
+			allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped" || mode == "owner-bound" || mode == "owner-explicit"
 			if !allow {
 				select {
 				case e := <-finish:
@@ -306,7 +302,7 @@ func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
 			}
 		}()
 	}
-	fmt.Println("VENTO_QA_ROUTE_PASS static_udp full_router_echo=3 denied_before_open=3 retired_closed=2 unscoped_control=1")
+	fmt.Println("VENTO_QA_ROUTE_PASS static_udp full_router_echo=5 denied_before_open=6 retired_closed=4 unscoped_control=1 owner_bound=2 foreign_rejected=1")
 }
 
 // Stub rule uses the actual pinned matchRule action dispatch. It never
@@ -374,4 +370,35 @@ func TestVentoQAScopedRouterEarlyPaths(t *testing.T) {
 		t.Fatal("unscoped control rejected", err)
 	}
 	fmt.Println("VENTO_QA_ROUTE_PASS early_paths tcp_udp_denied=8 unscoped_guard_unchanged=1")
+}
+
+// Provide a distinct owner scope and optionally a caller context with the same
+// path but a foreign scope. A token must never be accepted by tag equality.
+func ventoQARouteContexts(bg context.Context, scope *adapter.VentoTestScope, path []adapter.VentoTestMember, mode string) (context.Context, context.Context, func()) {
+	flow, owner := scope.Context(bg), bg
+	clean := func() {}
+	switch mode {
+	case "unscoped":
+		flow = bg
+	case "owner-bound":
+		flow = bg
+		owner = scope.Context(bg)
+	case "owner-explicit":
+		owner = scope.Context(bg)
+	case "foreign-owner":
+		foreign := adapter.NewVentoTestScope(path)
+		flow = foreign.Context(bg)
+		owner = scope.Context(bg)
+		clean = foreign.Retire
+	case "owner-retired":
+		scope.Retire()
+		flow = bg
+		owner = scope.Context(bg)
+	case "owner-cancelled":
+		c, cancel := context.WithCancel(scope.Context(bg))
+		cancel()
+		owner = c
+		flow = bg
+	}
+	return flow, owner, clean
 }

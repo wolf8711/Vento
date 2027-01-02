@@ -298,3 +298,25 @@ func VentoQARejectEarlyRoute(ctx context.Context) error {
 	}
 	return nil
 }
+
+// QA-only per-router generation binding. TUN and routed callers may construct
+// a fresh context: the owning router must not rely on the caller to carry the
+// scope. An old/foreign scope with identical tags still cannot be substituted.
+// A production owner must create a unique scope before its Box is started and
+// retire it on source mutation; this fixture does not wire libbox or Android.
+func VentoQABindIngress(ownerCtx, flowCtx context.Context) (context.Context, error) {
+	if ownerCtx == nil {
+		return flowCtx, nil
+	}
+	owner, ok := ownerCtx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if !ok {
+		return flowCtx, nil
+	}
+	if flowCtx == nil || flowCtx.Err() != nil || ownerCtx.Err() != nil || owner.scope.retired.Load() || len(owner.path) != 0 {
+		return flowCtx, ErrVentoTestSelectionDenied
+	}
+	if incoming, ok := flowCtx.Value(ventoTestScopeKey{}).(ventoTestSelection); ok && (incoming.scope != owner.scope || len(incoming.path) != 0) {
+		return flowCtx, ErrVentoTestSelectionDenied
+	}
+	return owner.scope.Context(flowCtx), nil
+}
