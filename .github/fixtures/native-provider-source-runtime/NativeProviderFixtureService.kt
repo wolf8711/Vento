@@ -339,7 +339,13 @@ class NativeProviderFixtureService : VpnService() {
     internal fun heldUdpFixture(network:Network,nonce:String,ready:(NativeGroupTerminalWitness.Tuple)->Unit)=
         checkNotNull(engine).stagedUdpFixture(network,nonce,ready)
     internal fun terminal(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).awaitClosed(tuple)
-    internal fun freezeLive(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).freezeFixtureLive(tuple)
+    // Primitive array crosses the separate optimized instrumentation APK.
+    // Do not expose an R8-obfuscated implementation class to the test APK.
+    internal fun freezeLive(tuple:NativeGroupTerminalWitness.Tuple, expected:String):IntArray {
+        val live=checkNotNull(telemetry).freezeFixtureLive(tuple)
+        return intArrayOf(live.events,live.zeroByteEvents,live.zeroByteMembers.size,live.otherMembers.size,
+            live.zeroByteMembers.count { it!=expected },live.otherMembers.count { it!=expected })
+    }
     fun requestStop(){cancelling.set(true)}
     override fun onDestroy(){requestStop();instance=null;super.onDestroy()}
     internal fun observePublicPolicy(phase:String):PublicPolicy {

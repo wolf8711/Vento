@@ -367,7 +367,10 @@ class NativeProviderRuntimeFixtureTest {
                     SystemClock.sleep(1200)
                     it.requireCurrent()
                     assertTrue(guard.isCurrent() && service.network()==network && service.isLockdownEnabled)
-                    val live=service.freezeLive(it.tuple)
+                    val expectedTag=if(expectedLeaf=="A")"vento-member-0" else "vento-member-1"
+                    val live=service.freezeLive(it.tuple,expectedTag)
+                    assertEquals(6,live.size)
+                    assertTrue(live[0]>=live[1] && live[1]>=0)
                     val leaf=(tls.socketFactory.createSocket(raw,"10.0.2.2",38091,true) as SSLSocket).use{s->
                         s.sslParameters=s.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
                         it.requireCurrent();s.startHandshake();it.requireCurrent()
@@ -385,9 +388,9 @@ class NativeProviderRuntimeFixtureTest {
                     // Absence of a live resolved leaf is a valid negative result,
                     // never success or permission. A live contradictory leaf is
                     // a real failure; compare it to the independent terminal peer.
-                    assertTrue("Contradictory zero-byte live member", live.zeroByteMembers.all { tag -> tag == expected })
-                    assertTrue("Contradictory live member", live.otherMembers.all { tag -> tag == expected })
-                    Log.i("ProviderRuntimeFixture","PROVIDER_PREPAYLOAD_OBSERVATION peer=$leaf events=${live.events} zero_byte_events=${live.zeroByteEvents} exact_zero=${live.zeroByteMembers.isNotEmpty()} exact_nonzero=${live.otherMembers.isNotEmpty()} terminal_matches=true fixture_only=true")
+                    assertEquals("Contradictory zero-byte live member",0,live[4])
+                    assertEquals("Contradictory live member",0,live[5])
+                    Log.i("ProviderRuntimeFixture","PROVIDER_PREPAYLOAD_OBSERVATION peer=$leaf events=${live[0]} zero_byte_events=${live[1]} exact_zero=${live[2]>0} exact_nonzero=${live[3]>0} terminal_matches=true fixture_only=true")
                     Log.i("ProviderRuntimeFixture","PROVIDER_RUNTIME_PAYLOAD nonce=$nonce peer=$leaf exact_terminal=true")
                 }
             }
