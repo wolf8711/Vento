@@ -34,6 +34,7 @@ type ventoQADoTPeer struct {
 	listener                                 net.Listener
 	cfg                                      *stdtls.Config
 	opened, closed, queries, invalid, hellos atomic.Int32
+	probeA, probeAAAA                        atomic.Int32
 	seen                                     chan struct{}
 	wg                                       sync.WaitGroup
 }
@@ -107,7 +108,48 @@ func (p *ventoQADoTPeer) serve(raw net.Conn) {
 		return
 	}
 	q := new(mDNS.Msg)
-	if q.Unpack(wire) != nil || (p.mode != "ordinary" && q.Id != 500) || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qtype != mDNS.TypeTXT {
+	if q.Unpack(wire) != nil || (p.mode != "ordinary" && q.Id != 500) || q.Response || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qclass != mDNS.ClassINET {
+		p.invalid.Add(1)
+		return
+	}
+	// The pinned ordinary query multiplexer deliberately opens a second
+	// socket for A/AAAA connection-reuse probes. Scoped transport must
+	// never use this path. Verify both probes on the same socket, in order.
+	if p.mode == "ordinary" && q.Question[0].Qtype == mDNS.TypeA && q.Id == 1 {
+		p.probeA.Add(1)
+		first := q
+		if _, e := io.ReadFull(c, b[:]); e != nil {
+			p.invalid.Add(1)
+			return
+		}
+		wire := make([]byte, int(binary.BigEndian.Uint16(b[:])))
+		if _, e := io.ReadFull(c, wire); e != nil {
+			p.invalid.Add(1)
+			return
+		}
+		second := new(mDNS.Msg)
+		if second.Unpack(wire) != nil || second.Response || second.Id != 2 || len(second.Question) != 1 || second.Question[0].Name != first.Question[0].Name || second.Question[0].Qclass != mDNS.ClassINET || second.Question[0].Qtype != mDNS.TypeAAAA {
+			p.invalid.Add(1)
+			return
+		}
+		p.probeAAAA.Add(1)
+		for _, request := range []*mDNS.Msg{second, first} {
+			r := new(mDNS.Msg)
+			r.SetReply(request)
+			wire, e := r.Pack()
+			if e != nil {
+				p.invalid.Add(1)
+				return
+			}
+			binary.BigEndian.PutUint16(b[:], uint16(len(wire)))
+			if _, e = c.Write(append(b[:], wire...)); e != nil {
+				p.invalid.Add(1)
+				return
+			}
+		}
+		return
+	}
+	if q.Question[0].Qtype != mDNS.TypeTXT {
 		p.invalid.Add(1)
 		return
 	}
@@ -350,8 +392,9 @@ func TestVentoQAOrdinaryDoTBaseline(t *testing.T) {
 	defer cancel()
 	r, e := tr.Exchange(ctx, ventoQADNSQuery())
 	ventoQADNSRequire(t, r, e, "A")
-	if p.queries.Load() != 1 || p.invalid.Load() != 0 {
-		t.Fatalf("ordinary DoT mismatch queries=%d invalid=%d opened=%d closed=%d leaf_dials=%d defaults=%d", p.queries.Load(), p.invalid.Load(), p.opened.Load(), p.closed.Load(), leaf.calls.Load(), m.defaults.Load())
+	ventoQAWait(t, "ordinary reuse probe and query both closed", func() bool { return p.closed.Load() == 2 })
+	if p.queries.Load() != 1 || p.probeA.Load() != 1 || p.probeAAAA.Load() != 1 || p.invalid.Load() != 0 || p.opened.Load() != 2 || leaf.calls.Load() != 2 || m.defaults.Load() != 0 {
+		t.Fatalf("ordinary DoT mismatch queries=%d probeA=%d probeAAAA=%d invalid=%d opened=%d closed=%d leaf_dials=%d defaults=%d", p.queries.Load(), p.probeA.Load(), p.probeAAAA.Load(), p.invalid.Load(), p.opened.Load(), p.closed.Load(), leaf.calls.Load(), m.defaults.Load())
 	}
-	fmt.Println("VENTO_QA_DOT_ORDINARY_PASS")
+	fmt.Println("VENTO_QA_DOT_ORDINARY_PASS query=1 probe_A=1 probe_AAAA=1 sockets=2 defaults=0")
 }
