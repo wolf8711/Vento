@@ -19,6 +19,7 @@ import (
 type ventoQAHijackKey struct{}
 type ventoQAHijackGrant struct {
 	r           *Router
+	owner       context.Context
 	dns         *dns.Router
 	transport   adapter.DNSTransport
 	writer      N.PacketWriter
@@ -46,22 +47,28 @@ func ventoQAHijackPointer(v any) bool {
 // literal response destination. Scope ownership of the DNS router is checked
 // again by its actual Exchange implementation; no ordinary fallback.
 func ventoQANewScopedHijack(owner context.Context, dr *dns.Router, tr adapter.DNSTransport, writer N.PacketWriter, destination M.Socksaddr) (*Router, *ventoQAHijackGrant, error) {
-	if owner == nil || !adapter.VentoQAHasScope(owner) || dr == nil || !ventoQAHijackPointer(tr) || !ventoQAHijackPointer(writer) || !destination.Addr.IsLoopback() || destination.Port == 0 || destination.Fqdn != "" {
+	if owner == nil || !adapter.VentoQAHasScope(owner) || dr == nil || !dr.VentoQAHijackOwner(owner) || !ventoQAHijackPointer(tr) || !ventoQAHijackPointer(writer) || !destination.Addr.IsLoopback() || destination.Port == 0 || destination.Fqdn != "" {
 		return nil, nil, adapter.ErrVentoTestSelectionDenied
 	}
 	bound, e := adapter.VentoQABindIngress(owner, context.Background())
 	if e != nil || adapter.VentoQADNSRouterValidate(adapter.VentoQADNSWithOwner(bound, owner), tr) != nil {
 		return nil, nil, adapter.ErrVentoTestSelectionDenied
 	}
-	g := &ventoQAHijackGrant{dns: dr, transport: tr, writer: writer, destination: destination}
+	g := &ventoQAHijackGrant{owner: owner, dns: dr, transport: tr, writer: writer, destination: destination}
+	if !adapter.VentoQADNSHijackGrant(adapter.VentoQADNSWithOwner(bound, owner), tr, g, true) {
+		return nil, nil, adapter.ErrVentoTestSelectionDenied
+	}
 	r := &Router{ctx: context.WithValue(owner, ventoQAHijackKey{}, g), logger: log.NewNOPFactory().NewLogger("qa"), dns: dr, dnsHijackSem: semaphore.NewWeighted(1)}
 	g.r = r
 	return r, g, nil
 }
 func (g *ventoQAHijackGrant) valid(ctx context.Context) bool {
-	return ctx != nil && ctx.Err() == nil && g.r.ctx.Err() == nil && adapter.VentoQADNSRouterValidate(ctx, g.transport) == nil
+	return ctx != nil && ctx.Err() == nil && g.r.ctx.Err() == nil && adapter.VentoQADNSHijackGrant(ctx, g.transport, g, false)
 }
 func (r *Router) ventoQAScopedHijack(ctx context.Context, payload []byte, writer N.PacketWriter, metadata adapter.InboundContext) {
+	if r.ctx == nil {
+		return
+	}
 	g, _ := r.ctx.Value(ventoQAHijackKey{}).(*ventoQAHijackGrant)
 	if g == nil || g.r != r || r.dns != g.dns || !ventoQAHijackPointer(writer) || writer != g.writer || metadata.Destination != g.destination || ctx == nil || ctx.Err() != nil {
 		return
