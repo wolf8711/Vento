@@ -242,6 +242,19 @@ func TestVentoQAScopedHijackExactPeer(t *testing.T) {
 	r, g, s, _, p, leaf, m, w, dest, meta := ventoQAScopedHijackFixture(t, "A", "normal", nil)
 	r2, _, s2, _, p2, leaf2, m2, w2, dest2, meta2 := ventoQAScopedHijackFixture(t, "B", "normal", nil)
 	wire := ventoQAScopedHijackWire(t)
+	// An alternate child owner or a duplicate writer grant for the exact
+	// same transport must not create concurrent write authority.
+	originalOwner := g.owner
+	otherDNS, e := boxDNS.VentoQANewDNSRouterFixture(originalOwner)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if rr, gg, e := ventoQANewScopedHijack(originalOwner, otherDNS, g.transport, w, meta.Destination); e == nil || rr != nil || gg != nil {
+		t.Fatal("duplicate scope writer grant")
+	}
+	if rr, gg, e := ventoQANewScopedHijack(g.r.ctx, g.dns, g.transport, w, meta.Destination); e == nil || rr != nil || gg != nil {
+		t.Fatal("different DNS router owner context")
+	}
 	// Same transport labels and request; no borrowed caller, writer, or destination.
 	r.HijackDNSPacket(s2.Context(context.Background()), wire, w, meta)
 	r.HijackDNSPacket(context.Background(), wire, w2, meta)
@@ -279,7 +292,7 @@ func TestVentoQAScopedHijackExactPeer(t *testing.T) {
 	if !g.retire(context.Background()) || w.count.Load() != 1 || p.accepts.Load() != 1 {
 		t.Fatal("retired scope restarted")
 	}
-	fmt.Println("VENTO_QA_SCOPED_HIJACK_EXACT_PASS UDP=2 TCP=2 default=0 mismatched=3")
+	fmt.Println("VENTO_QA_SCOPED_HIJACK_EXACT_PASS UDP=2 TCP=2 default=0 mismatched=3 duplicate_grant=1 wrong_owner=1")
 }
 func TestVentoQAScopedHijackRetireBeforeWrite(t *testing.T) {
 	for _, mode := range []string{"caller", "owner", "scope", "grant"} {
