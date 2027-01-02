@@ -254,6 +254,21 @@ struct Guard {
     ok(FwpmTransactionCommit0(engine),"WFP commit");
     std::printf("GUARD_ON block=%llu permit=%llu\n",blockId,pid);
   }
+  void verifyPresent(){
+    HANDLE verify=nullptr;ok(FwpmEngineOpen0(nullptr,RPC_C_AUTHN_WINNT,nullptr,nullptr,&verify),"WFP independent present");
+    FWPM_FILTER0* f=nullptr;
+    DWORD p=FwpmFilterGetByKey0(verify,&permitKey,&f);
+    bool permit=p==ERROR_SUCCESS&&f&&IsEqualGUID(f->filterKey,permitKey)&&IsEqualGUID(f->subLayerKey,sub)&&f->action.type==FWP_ACTION_PERMIT;
+    if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+    DWORD b=FwpmFilterGetByKey0(verify,&blockKey,&f);
+    bool block=b==ERROR_SUCCESS&&f&&f->filterId==blockId&&IsEqualGUID(f->filterKey,blockKey)&&IsEqualGUID(f->subLayerKey,sub)&&f->action.type==FWP_ACTION_BLOCK;
+    if(f)FwpmFreeMemory0(reinterpret_cast<void**>(&f));
+    FWPM_SUBLAYER0* layer=nullptr;DWORD l=FwpmSubLayerGetByKey0(verify,&sub,&layer);
+    bool sublayer=l==ERROR_SUCCESS&&layer&&IsEqualGUID(layer->subLayerKey,sub);
+    if(layer)FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
+    ok(FwpmEngineClose0(verify),"WFP independent present close");
+    check(permit&&block&&sublayer,"exact active guard inventory");
+  }
   void stop(){
     if(engine){ok(FwpmEngineClose0(engine),"WFP dynamic close");engine=nullptr;}
     if(app){FwpmFreeMemory0(reinterpret_cast<void**>(&app));app=nullptr;}
@@ -431,7 +446,7 @@ struct PermitProcess {
   }
   ~PermitProcess(){if(process){TerminateProcess(process,99);WaitForSingleObject(process,1000);CloseHandle(process);}}
 };
-static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun& a,Tun& b,Tun& route,Tun* expected,Guard* guard){
+static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun& a,Tun& b,Tun& route,Tun* expected,Guard* guard,Guard* otherGuard=nullptr){
   best(route);a.seen=b.seen=0;std::wstring w=unique();std::string nonce=hexNonce(w);
   std::printf("PROBE %s nonce=%s\n",label,nonce.c_str());std::fflush(stdout);
   SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
@@ -451,9 +466,13 @@ static void probe(const char* label,const fs::path& exe,const fs::path& out,Tun&
   if(expected){check(rc==0&&expected->seen==1&&(&a==expected?b.seen:a.seen)==0,"positive exact packet and echo");}
   else{
     check(rc==2&&!a.seen&&!b.seen&&guard&&port>0&&port<=65535,"blocked packet evidence");
-    bool dropped=false;for(int i=0;i<10&&!dropped;i++){dropped=guard->drop(static_cast<USHORT>(port));if(!dropped)Sleep(250);}
-    check(dropped,"missing exact WFP block event");
-    std::printf("DROP_OK filter=%llu localport=%u\n",guard->blockId,port);
+    Guard* dropped=nullptr;for(int i=0;i<10&&!dropped;i++){
+      if(guard->drop(static_cast<USHORT>(port)))dropped=guard;
+      else if(otherGuard&&otherGuard->drop(static_cast<USHORT>(port)))dropped=otherGuard;
+      if(!dropped)Sleep(250);
+    }
+    check(dropped!=nullptr,"missing exact WFP block event");
+    std::printf("DROP_OK filter=%llu localport=%u\n",dropped->blockId,port);
   }
   std::printf("PASS %s\n",label);std::fflush(stdout);
 }
@@ -562,14 +581,22 @@ int wmain(int argc,wchar_t**argv){
     a.removeAddress();owned=ownedRows(a);
     check(owned.adapter&&!owned.route&&!owned.address&&!owned.absent(),"partial address retirement");
     probe("retirement partial address blocks decoy",appA,out,a,b,b,nullptr,&retirement);
+    Guard overlapping;overlapping.add(appA,a);
+    retirement.verifyPresent();overlapping.verifyPresent();
+    check(!IsEqualGUID(retirement.sub,overlapping.sub)&&!IsEqualGUID(retirement.blockKey,overlapping.blockKey)&&!IsEqualGUID(retirement.permitKey,overlapping.permitKey),"distinct overlapping guard inventory");
     a.closeAdapter();
     bool retired=false;
     for(int i=0;i<80;i++){owned=ownedRows(a);if(owned.absent()){retired=true;break;}Sleep(100);}
     check(retired,"owned interface/route/address not absent");
-    probe("retirement missing adapter blocks decoy",appA,out,a,b,b,nullptr,&retirement);
+    probe("retirement missing adapter blocks decoy",appA,out,a,b,b,nullptr,&retirement,&overlapping);
     probe("retirement missing adapter B unaffected",appB,out,a,b,b,&b,&retirement);
     retirement.stop();
+    overlapping.verifyPresent();
+    probe("retirement old guard OFF new guard blocks decoy",appA,out,a,b,b,nullptr,&overlapping);
+    probe("retirement old guard OFF B unaffected",appB,out,a,b,b,&b,&overlapping);
+    overlapping.stop();
     probe("retirement OFF restores decoy",appA,out,a,b,b,&b,nullptr);
+    std::puts("NATIVE_OVERLAPPING_GUARD_RETIREMENT_PASS old_exact_absent=1 new_exact_present=1 scoped_block=1 sibling_unaffected=1 final_off=1");
     std::puts("NATIVE_OWNED_RETIREMENT_PASS exact_positive=1 partial_held=1 adapter_absent=1 route_absent=1 address_absent=1 scoped_guard_held=1 off_restored=1");
     b.removeRoute();
     if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&existing,&source)==NO_ERROR)
