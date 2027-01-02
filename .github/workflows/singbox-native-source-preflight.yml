@@ -538,6 +538,74 @@ jobs:
             assert sum(f'VENTO_QA_SCOPED_HIJACK_{key}_PASS' in x.get('Output','') for x in entries)==n,(key,n)
           print('PINNED_SCOPED_HIJACK_QA_PASS tests=70')
           PYQA
+      - name: Verify the actual libbox command API with an owned scoped daemon
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          python ../qa/singbox-native-selection-fixture/patch_libbox_bridge.py
+          cp ../qa/singbox-native-selection-fixture/daemon_bridge.go daemon/vento_qa_command_bridge.go
+          cp ../qa/singbox-native-selection-fixture/libbox_bridge_test.go experimental/libbox/vento_qa_command_bridge_test.go
+          sha256sum daemon/vento_qa_command_bridge.go experimental/libbox/vento_qa_command_bridge_test.go ../qa/singbox-native-selection-fixture/patch_libbox_bridge.py | tee ../qa-command-bridge-hashes.txt
+          git diff -- experimental/libbox/command_server.go > ../qa-command-bridge-diff.txt
+          go test -race -count=3 -timeout 5m -json -run '^TestVentoQACommandBridge        if: always()
+        with:
+          name: singbox-pinned-source-preflight-raw
+          path: |
+            core-source.txt
+            native-call-sites.txt
+            core-baseline.json
+            qa-hook-hashes.txt
+            qa-hook-diff.txt
+            qa-selection.json
+            qa-route.json
+            qa-daemon-hashes.txt
+            qa-daemon-diff.txt
+            qa-daemon.json
+            qa-dns-hashes.txt
+            qa-dns-diff.txt
+            qa-dns-tcp.json
+            qa-dns-baseline.json
+            qa-dns-wire-before.json
+            qa-dns-wire-after.json
+            qa-dns-router-hashes.txt
+            qa-dns-router-diff.txt
+            qa-dns-router.json
+            qa-dns-udp-hashes.txt
+            qa-dns-udp-diff.txt
+            qa-dns-udp.json
+            qa-dns-udp-baseline.json
+            qa-dns-https-hashes.txt
+            qa-dns-https-diff.txt
+            qa-dns-https.json
+            qa-dns-https-baseline.json
+            qa-dns-https-h2-router.json
+            qa-dns-tls-hashes.txt
+            qa-dns-tls-diff.txt
+            qa-dns-tls.json
+            qa-dns-tls-baseline.json
+            qa-dns-hijack-hashes.txt
+            qa-dns-hijack-before.json
+            qa-dns-hijack-diff.txt
+            qa-dns-hijack-after.json
+            qa-dns-scoped-hijack-hashes.txt
+            qa-dns-scoped-hijack-diff.txt
+            qa-dns-scoped-hijack.json
+            qa-command-bridge-hashes.txt
+            qa-command-bridge-diff.txt
+            qa-command-bridge.json
+ ./experimental/libbox | tee ../qa-command-bridge.json
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-command-bridge.json')]
+          assert [x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x]==['TestVentoQACommandBridge']*3
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_COMMAND_BRIDGE_PASS boxes=2 http204=5 denied_payload=0 override_rejected=1 exact_digest=1 retirement=1 sibling_alive=1' in x.get('Output','') for x in entries)==3
+          print('PINNED_LIBBOX_COMMAND_BRIDGE_PASS')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
