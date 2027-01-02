@@ -1,0 +1,83 @@
+name: Disposable Vento scoped AUTO startup health admission QA
+on:
+  push:
+    branches: [qa/singbox-native-admission-source]
+    paths:
+      - '.github/workflows/singbox-scoped-auto-health-fix-qa.yml'
+      - 'qa/singbox-scoped-auto-health-fix/**'
+permissions:
+  contents: read
+jobs:
+  native-auto-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Leadaxe/sing-box-lx
+          ref: 6dfb895636cece10b961c2946b5987300a760daf
+          path: pinned-core
+          persist-credentials: false
+      - name: Verify the exact QA source and upstream dependencies
+        working-directory: pinned-core
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = 6dfb895636cece10b961c2946b5987300a760daf
+          git submodule update --init --depth 1 submodules/wireguard-go submodules/sing-tun submodules/gvisor submodules/utls
+          test "$(git -C submodules/gvisor rev-parse HEAD)" = 117243aa02fa2915cb53d1d4549bfca3a3ebf238
+          test "$(git -C submodules/sing-tun rev-parse HEAD)" = a7cbc75d1462833cdab555763d05df29351b8984
+          test "$(git -C submodules/utls rev-parse HEAD)" = 5b1d579d14864b13e142c3567ddfd4fcd320bf57
+          test "$(git -C submodules/wireguard-go rev-parse HEAD)" = ab64027f4b8b744afe31297db54d2c7401a69c0c
+          mkdir -p ../evidence
+          git rev-parse HEAD > ../evidence/core-revision.txt
+          git submodule status >> ../evidence/core-revision.txt
+          test "$(git hash-object cmd/internal/build_shared/flags.go)" = ad77109c1f0ba8344e2811f5d6ea281f32d06724
+          test "$(git -C .. hash-object qa/singbox-native-selection-fixture/libbox_mobile_bridge.go)" = c9f45e104c54e1c154c9b7b88e718e0bc7cff352
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 1.26.11
+          cache: false
+      - name: Reapply the exact isolated source hooks, never use production AAR
+        shell: bash
+        run: |
+          bash qa/singbox-scoped-android-binding/apply_scoped_core.sh
+          fixtures=qa/singbox-native-selection-fixture
+          cp "$fixtures/daemon_vless_fixture.go" pinned-core/daemon/vento_qa_vless_fixture.go
+          cp "$fixtures/libbox_vless_fixture_test.go" pinned-core/experimental/libbox/vento_qa_vless_fixture_test.go
+          cp "$fixtures/libbox_bridge_test.go" pinned-core/experimental/libbox/vento_qa_command_bridge_test.go
+          cp qa/singbox-scoped-auto-health/daemon_vless_auto_fixture.go pinned-core/daemon/vento_qa_vless_auto_fixture.go
+          cp qa/singbox-scoped-auto-health/libbox_vless_auto_fixture_test.go pinned-core/experimental/libbox/vento_qa_vless_auto_fixture_test.go
+          sha256sum qa/singbox-scoped-android-binding/apply_scoped_core.sh qa/singbox-scoped-auto-health/*.go > evidence/exact-test-input-sha256.txt
+          (cd pinned-core && git grep -n -E 'func .*testNodes|urltest\.URLTest\(|\.testNodes\(' -- protocol/group common/urltest) > evidence/health-callsite-census.txt
+          (cd pinned-core && git grep -l -E 'func .*testNodes|urltest\.URLTest\(|\.testNodes\(' -- protocol/group common/urltest | while IFS= read -r source; do printf '\n===== %s =====\n' "$source"; cat "$source"; done) > evidence/pinned-health-callsite-source.txt
+          cp qa/singbox-scoped-auto-health-fix/health_admission.go pinned-core/adapter/vento_qa_health_admission.go
+          (cd pinned-core && python ../qa/singbox-scoped-auto-health-fix/patch_health.py)
+          sha256sum qa/singbox-scoped-auto-health-fix/* > evidence/health-fix-input-sha256.txt
+          (cd pinned-core && git diff -- protocol/group/urltest.go protocol/group/urltest_runs_lx.go common/urltest/urltest.go) > evidence/urltest-applied-diff.txt
+      - name: Observe actual URLTest startup probes through isolated VLESS peers
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          go test -race -ldflags=-checklinkname=0 -count=3 -timeout 4m -json -run '^TestVentoQAVLESS(AutoStartupHealth|RealLoopbackScopedCommand)$' ./experimental/libbox | tee ../evidence/auto-startup-health.json
+          go test -race -count=1 -timeout 4m -json -run '^(TestOrdered_F8_retryViaNextSelectionStays|TestOrdered_F8_noRetryForCancelAndUDP|TestOrdered_F11_U2_memberWithoutUDP|TestPenaltyFailoverDial)$' ./protocol/group | tee ../evidence/ordinary-group-regression.json
+          python - <<'PYVERIFY'
+          import json
+          rows=[json.loads(line) for line in open('../evidence/auto-startup-health.json')]
+          assert not any(x.get('Action') in ('fail','skip') for x in rows)
+          assert sum(x.get('Action')=='pass' and x.get('Test')=='TestVentoQAVLESSAutoStartupHealth' for x in rows)==3
+          assert sum('VENTO_QA_AUTO_STARTUP_HEALTH_PASS' in x.get('Output','') for x in rows)==3
+          PYVERIFY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoped-auto-startup-health-fixed-raw
+          path: evidence/
+          if-no-files-found: warn
