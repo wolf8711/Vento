@@ -339,6 +339,7 @@ class NativeProviderFixtureService : VpnService() {
     internal fun heldUdpFixture(network:Network,nonce:String,ready:(NativeGroupTerminalWitness.Tuple)->Unit)=
         checkNotNull(engine).stagedUdpFixture(network,nonce,ready)
     internal fun terminal(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).awaitClosed(tuple)
+    internal fun freezeLive(tuple:NativeGroupTerminalWitness.Tuple)=checkNotNull(telemetry).freezeFixtureLive(tuple)
     fun requestStop(){cancelling.set(true)}
     override fun onDestroy(){requestStop();instance=null;super.onDestroy()}
     internal fun observePublicPolicy(phase:String):PublicPolicy {

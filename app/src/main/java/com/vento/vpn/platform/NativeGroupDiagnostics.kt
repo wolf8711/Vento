@@ -24,6 +24,45 @@ internal class NativeGroupDiagnostics(
     plan: NativeProviderCatalogPlan.Plan
 ) : CommandClientHandler {
     private val witness = NativeProviderCatalogPlan.openTerminalWitness(plan, generation)
+    // Fixture-only observation of NEW metadata before any application writes.
+    // This is explicitly not an admission API or an authorization witness.
+    internal data class FixtureLiveObservation(val events: Int, val zeroByteEvents: Int,
+        val zeroByteMembers: Set<String>, val otherMembers: Set<String>)
+    private data class FixtureLive(var events: Int = 0, var zeroByteEvents: Int = 0,
+        val zeroByteMembers: MutableSet<String> = mutableSetOf(),
+        val otherMembers: MutableSet<String> = mutableSetOf())
+    private val fixtureKnownMembers = if (com.vento.vpn.BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE)
+        plan.membersByTag.keys.toSet() else emptySet()
+    private val fixtureLive = mutableMapOf<NativeGroupTerminalWitness.Tuple, FixtureLive>()
+    private val fixtureFrozen = mutableSetOf<NativeGroupTerminalWitness.Tuple>()
+
+    private fun fixtureTcp(tuple: NativeGroupTerminalWitness.Tuple): Boolean =
+        com.vento.vpn.BuildConfig.NATIVE_PROVIDER_RUNTIME_FIXTURE &&
+            tuple.network == NativeGroupTerminalWitness.Network.TCP && tuple.targetPort == 38091 &&
+            tuple.target.address.contentEquals(byteArrayOf(10, 0, 2, 2))
+
+    @Synchronized internal fun freezeFixtureLive(tuple: NativeGroupTerminalWitness.Tuple): FixtureLiveObservation {
+        check(fixtureTcp(tuple) && isCurrent() && fixtureFrozen.size < 16)
+        check(witness.diagnosticState(generation, tuple) in setOf("expected-only", "new-only"))
+        check(fixtureFrozen.add(tuple)) { "Duplicate fixture observation" }
+        val observed = fixtureLive.remove(tuple) ?: FixtureLive()
+        return FixtureLiveObservation(observed.events, observed.zeroByteEvents,
+            observed.zeroByteMembers.toSet(), observed.otherMembers.toSet())
+    }
+
+    private fun recordFixtureLive(tuple: NativeGroupTerminalWitness.Tuple, outbound: String,
+                                  chain: List<String>, detour: List<String>, sent: Long, received: Long) {
+        if (!fixtureTcp(tuple) || tuple in fixtureFrozen || fixtureLive.size >= 16 ||
+            witness.diagnosticState(generation, tuple) != "new-only") return
+        val observation = fixtureLive.getOrPut(tuple) { FixtureLive() }
+        if (observation.events >= 128) return
+        observation.events++
+        val zero = sent == 0L && received == 0L
+        if (zero) observation.zeroByteEvents++
+        if (outbound in fixtureKnownMembers && chain == listOf(outbound, "proxy") && detour.isEmpty()) {
+            (if (zero) observation.zeroByteMembers else observation.otherMembers).add(outbound)
+        }
+    }
     private val ready = CountDownLatch(1)
     private var initialSnapshot = false
     private var stopped = false
@@ -34,6 +73,8 @@ internal class NativeGroupDiagnostics(
         if (stopped || error != null) return
         error = reason
         witness.invalidate()
+        fixtureLive.clear()
+        fixtureFrozen.clear()
         ready.countDown()
     }
 
@@ -43,6 +84,8 @@ internal class NativeGroupDiagnostics(
     @Synchronized fun stop() {
         stopped = true
         witness.invalidate()
+        fixtureLive.clear()
+        fixtureFrozen.clear()
         ready.countDown()
     }
 
@@ -175,6 +218,9 @@ internal class NativeGroupDiagnostics(
                 if (c.getID() != e.getID()) { failStream("native event ID mismatch"); return }
                 if (type == Libbox.ConnectionEventNew) {
                     witness.observeNew(generation, tuple, c.getID(), c.getInbound(), c.getInboundType(), c.getNetwork())
+                    if (fixtureTcp(tuple) && tuple !in fixtureFrozen &&
+                        witness.diagnosticState(generation, tuple) == "new-only") recordFixtureLive(tuple, c.getOutbound(), strings(c.chain()),
+                        strings(c.detour()), c.getUplinkTotal(), c.getDownlinkTotal())
                 } else {
                     witness.observeTerminal(generation, NativeGroupTerminalWitness.Terminal(
                         c.getID(), tuple, c.getOutbound(), strings(c.chain()), strings(c.detour()),
