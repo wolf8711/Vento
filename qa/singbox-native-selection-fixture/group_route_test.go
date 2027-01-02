@@ -246,7 +246,7 @@ func TestVentoQAScopedActualGroupConnectionManager(t *testing.T) {
 					defer in.Close()
 					client.SetDeadline(time.Now().Add(2 * time.Second))
 					in.SetDeadline(time.Now().Add(2 * time.Second))
-					go manager.NewConnection(ctx, g, in, adapter.InboundContext{Destination: M.ParseSocksaddr(l.Addr().String())}, callback)
+					go manager.NewConnection(ctx, g, in, adapter.InboundContext{Destination: M.ParseSocksaddr(l.Addr().String()), OutboundChain: []adapter.Outbound{g}}, callback)
 					if wrong {
 						ventoQAWaitRoute(t, done, true)
 						select {
@@ -285,7 +285,7 @@ func TestVentoQAScopedActualGroupConnectionManager(t *testing.T) {
 					if _, e := client.WriteTo([]byte("GROUP-UP"), inbound.LocalAddr()); e != nil {
 						t.Fatal(e)
 					}
-					manager.NewPacketConnection(ctx, g, ingress, adapter.InboundContext{Destination: target}, callback)
+					manager.NewPacketConnection(ctx, g, ingress, adapter.InboundContext{Destination: target, OutboundChain: []adapter.Outbound{g}}, callback)
 					bb := make([]byte, 16)
 					if wrong {
 						ventoQAWaitRoute(t, done, true)
@@ -405,7 +405,7 @@ func TestVentoQAScopedActualGroupLateManager(t *testing.T) {
 					in.SetDeadline(time.Now().Add(2 * time.Second))
 					go func() {
 						defer close(joined)
-						manager.NewConnection(ctx, g, in, adapter.InboundContext{Destination: M.ParseSocksaddr(l.Addr().String())}, callback)
+						manager.NewConnection(ctx, g, in, adapter.InboundContext{Destination: M.ParseSocksaddr(l.Addr().String()), OutboundChain: []adapter.Outbound{g}}, callback)
 					}()
 					go func() { _, _ = client.Write([]byte("STALE-PAYLOAD")) }()
 				} else {
@@ -417,7 +417,7 @@ func TestVentoQAScopedActualGroupLateManager(t *testing.T) {
 					}
 					go func() {
 						defer close(joined)
-						manager.NewPacketConnection(ctx, g, ingress, adapter.InboundContext{Destination: target}, callback)
+						manager.NewPacketConnection(ctx, g, ingress, adapter.InboundContext{Destination: target, OutboundChain: []adapter.Outbound{g}}, callback)
 					}()
 				}
 				ventoQAGroupSignal(t, late.entered, "entered")
@@ -477,4 +477,42 @@ func TestVentoQAScopedActualGroupLateManager(t *testing.T) {
 		}
 	}
 	fmt.Println("VENTO_QA_GROUP_LATE_PASS actual_tcp_udp=4 cancelled_before_release=4 late_closed=4 ingress_closed=4 joined=4 payload=0 fallback=0")
+}
+
+func TestVentoQAScopedActualGroupInterruptAttach(t *testing.T) {
+	_, _, g, scope, ctx := ventoQARouteRawFixture(t, false)
+	// The original Touch would arm a timer for a started group. Scoped
+	// registration must use the real interrupt membership without that timer.
+	g.group.started.Store(true)
+	g.group.interval = time.Hour
+	client, in := net.Pipe()
+	defer client.Close()
+	defer in.Close()
+	remove, e := adapter.VentoQAAttachScopedGroup(ctx, g, in)
+	if e != nil || remove == nil || g.group.ticker != nil {
+		t.Fatal("scoped group attach/timer", e)
+	}
+	g.group.interruptGroup.Interrupt(false)
+	if e = client.SetDeadline(time.Now().Add(time.Second)); e != nil {
+		t.Fatal(e)
+	}
+	wrote := make(chan error, 1)
+	go func() { _, e := in.Write([]byte("OK")); wrote <- e }()
+	b := make([]byte, 2)
+	if _, e = io.ReadFull(client, b); e != nil || string(b) != "OK" {
+		t.Fatal("external interrupted prematurely", e)
+	}
+	if e = <-wrote; e != nil {
+		t.Fatal(e)
+	}
+	g.group.interruptGroup.Interrupt(true)
+	if _, e = client.Read(b); e != io.EOF {
+		t.Fatal("native interrupt did not close", e)
+	}
+	remove()
+	scope.Retire()
+	if remove, e = adapter.VentoQAAttachScopedGroup(ctx, g, in); remove != nil || !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
+		t.Fatal("retired attach admitted", e)
+	}
+	fmt.Println("VENTO_QA_GROUP_ATTACH_PASS real_interrupt=1 no_timer=1 retired_denied=1")
 }

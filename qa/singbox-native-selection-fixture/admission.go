@@ -353,6 +353,42 @@ func VentoQAAdmissionCancelled(ctx context.Context, err error) bool {
 	return ok && (bound.scope.retired.Load() || ctx.Err() != nil || errors.Is(err, ErrVentoTestSelectionDenied))
 }
 
+// A scoped router must attach to the native interrupt group without opening
+// unrelated periodic health authority. Unknown or stale group attachments
+// fail closed; an ordinary route keeps original AttachConnection behavior.
+func VentoQAAttachScopedGroup(ctx context.Context, group OutboundGroup, closer io.Closer) (func(), error) {
+	if ctx == nil || group == nil || closer == nil {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	bound, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if !ok || ctx.Err() != nil || bound.scope.retired.Load() {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	belongs := false
+	for _, m := range bound.path {
+		if m.Tag == group.Tag() && m.Type == group.Type() {
+			belongs = true
+			break
+		}
+	}
+	if !belongs || (group.Type() != "selector" && group.Type() != "urltest") {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	native, ok := group.(interface{ VentoQAAttachScopedConnection(io.Closer) func() })
+	if !ok {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	remove := native.VentoQAAttachScopedConnection(closer)
+	if remove == nil {
+		return nil, ErrVentoTestSelectionDenied
+	}
+	if ctx.Err() != nil || bound.scope.retired.Load() {
+		remove()
+		return nil, ErrVentoTestSelectionDenied
+	}
+	return remove, nil
+}
+
 // Route-only QA seam. The concrete outbound and actual socket are not replaced;
 // the original upstream ConnectionManager keeps its optional dial/packet and
 // bufio interfaces. A scoped static leaf is admitted before dispatch and its

@@ -46,6 +46,9 @@ func (o *ventoQARouteLeaf) ListenPacket(ctx context.Context, _ M.Socksaddr) (net
 type ventoQARouteSelector struct{ resolveGroup }
 
 func (o *ventoQARouteSelector) Type() string { return "selector" }
+func (o *ventoQARouteSelector) VentoQAAttachScopedConnection(c io.Closer) func() {
+	return o.AttachConnection(c)
+}
 
 type ventoQARouteManager struct {
 	adapter.OutboundManager

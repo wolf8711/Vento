@@ -123,6 +123,16 @@ jobs:
             old=signature+'\n\ts.group.Touch()'
             assert s.count(old)==1
             s=s.replace(old,signature+'\n\tif !adapter.VentoQAHasScope(ctx) { s.group.Touch() }')
+          # Preserve the real group interrupt membership without touching the
+          # unscoped periodic health scheduler on scoped router attachment.
+          old='func (s *URLTest) AttachConnection(closer io.Closer) func() {'
+          assert s.count(old)==1
+          s=s.replace(old,'func (s *URLTest) VentoQAAttachScopedConnection(closer io.Closer) func() { return s.group.interruptGroup.Add(closer, true) }\n'+old)
+          p.write_text(s)
+          p=Path('protocol/group/selector.go'); s=p.read_text()
+          old='func (s *Selector) AttachConnection(closer io.Closer) func() {'
+          assert s.count(old)==1
+          s=s.replace(old,'func (s *Selector) VentoQAAttachScopedConnection(closer io.Closer) func() { return s.interruptGroup.Add(closer, true) }\n'+old)
           p.write_text(s)
           PYQA
           # Isolated router handoff QA; scope the selected chain before either
@@ -139,6 +149,25 @@ jobs:
             new=old+f'\n\tctx, qaOutbound, err := adapter.VentoQABindRoute(ctx, chain)\n\tif err != nil {{\n\t\t{release}\n\t\treturn err\n\t}}'
             assert s.count(old)==1, network
             s=s.replace(old,new)
+          old='onClose = registerInterrupt(chain, conn, onClose)'
+          assert s.count(old)==2
+          s=s.replace(old,'onClose, err = registerInterruptVentoQA(ctx, chain, conn, onClose)\n\tif err != nil { return err }')
+          old='func registerInterrupt(chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) N.CloseHandlerFunc {'
+          assert s.count(old)==1
+          scoped="""func registerInterruptVentoQA(ctx context.Context, chain []adapter.Outbound, closer io.Closer, onClose N.CloseHandlerFunc) (N.CloseHandlerFunc, error) {
+              if !adapter.VentoQAHasScope(ctx) { return registerInterrupt(chain, closer, onClose), nil }
+              var removers []func()
+              for _, outbound := range chain {
+                  group, ok := outbound.(adapter.OutboundGroup); if !ok { continue }
+                  remove, err := adapter.VentoQAAttachScopedGroup(ctx, group, closer)
+                  if err != nil { for _, rollback := range removers { rollback() }; return onClose, err }
+                  removers=append(removers,remove)
+              }
+              if len(removers)==0 { return onClose,nil }
+              return N.AppendClose(onClose,func(error){for _, remove:=range removers{remove()}}),nil
+          }
+          """
+          s=s.replace(old,scoped+old)
           old='outbound := chain[len(chain)-1]'
           assert s.count(old)==2
           s=s.replace(old,'outbound := qaOutbound')
@@ -179,14 +208,15 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-selection.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10,'TestVentoQAScopedRRHealTCP':10,'TestVentoQAScopedRRHealUDP':10,'TestVentoQAScopedActualGroupRouteRaw':10,'TestVentoQAScopedActualGroupConnectionManager':10,'TestVentoQAScopedActualGroupLateManager':10,**{'TestVentoQAScopedActualGroupLateManager/'+mode:10 for mode in ('tcp-parent-cancel','tcp-scope-retire','udp-parent-cancel','udp-scope-retire')},**{'TestVentoQAScopedActualGroupRouteRaw/'+mode:10 for mode in ('tcp','udp')},**{'TestVentoQAScopedActualGroupConnectionManager/'+mode:10 for mode in ('tcp-allowed','tcp-denied','udp-allowed','udp-denied')}}
+          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10,'TestVentoQAScopedRRHealTCP':10,'TestVentoQAScopedRRHealUDP':10,'TestVentoQAScopedActualGroupRouteRaw':10,'TestVentoQAScopedActualGroupConnectionManager':10,'TestVentoQAScopedActualGroupLateManager':10,'TestVentoQAScopedActualGroupInterruptAttach':10,**{'TestVentoQAScopedActualGroupLateManager/'+mode:10 for mode in ('tcp-parent-cancel','tcp-scope-retire','udp-parent-cancel','udp-scope-retire')},**{'TestVentoQAScopedActualGroupRouteRaw/'+mode:10 for mode in ('tcp','udp')},**{'TestVentoQAScopedActualGroupConnectionManager/'+mode:10 for mode in ('tcp-allowed','tcp-denied','udp-allowed','udp-denied')}}
           assert counts==expected, counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           assert sum('VENTO_QA_SELECTION_PASS' in x.get('Output','') for x in entries)==100
           assert sum('VENTO_QA_GROUP_RAW_PASS' in x.get('Output','') for x in entries)==10
           assert sum('VENTO_QA_GROUP_MANAGER_PASS' in x.get('Output','') for x in entries)==10
           assert sum('VENTO_QA_GROUP_LATE_PASS' in x.get('Output','') for x in entries)==10
-          print('PINNED_GROUP_QA_SELECTION_PASS tests=230')
+          assert sum('VENTO_QA_GROUP_ATTACH_PASS' in x.get('Output','') for x in entries)==10
+          print('PINNED_GROUP_QA_SELECTION_PASS tests=240')
           PYQA
           go test -count=10 -timeout 8m -json -run '^TestVentoQAScopedRouter|^TestResolveOutboundLxStopsAtPerConnectionGroup$' ./route | tee ../qa-route.json
           python - <<'PYQA'

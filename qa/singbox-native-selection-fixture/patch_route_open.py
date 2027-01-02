@@ -21,4 +21,9 @@ s=s.replace(old,'\t\tonClose, err = qaOpen.Finish(ctx, remoteConn, conn, onClose
 index=s.index('\t} else {\n\t\tif parallelDialer, isParallel := this.(dialer.ParallelNetworkDialer); isParallel {\n\t\t\tremotePacketConn, destinationAddress, err =')
 part=s[index:];assert part.count(old)==1
 s=s[:index]+part.replace(old,'\t\tonClose, err = qaOpen.Finish(ctx, remotePacketConn, conn, onClose, err)\n'+old,1)
+# The manager's actual OutboundChain error handling otherwise launches a
+# separate unscoped group health check after a scoped attempt has retired.
+old='m.deleteURLTestHistoryLx(ctx, metadata.OutboundChain, err)'
+assert s.count(old)==3
+s=s.replace(old,'if !adapter.VentoQAHasScope(ctx) { '+old+' }')
 p.write_text(s)
