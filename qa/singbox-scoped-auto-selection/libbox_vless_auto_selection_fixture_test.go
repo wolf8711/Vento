@@ -154,7 +154,7 @@ func TestVentoQAVLESSAutoSelectAndFailover(t *testing.T) {
 		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, qaCommandRuntimePlatform{&platformInterfaceStub{}})
 		var s *daemon.StartedService
 		var e error
-		s, config, e = daemon.NewVentoQAVLESSAutoCommandScopedService(opts, a.port(), b.port(), c.port(), uint16(health.Listener.Addr().(*net.TCPAddr).Port))
+		s, config, e = daemon.NewVentoQAVLESSAutoCommandScopedService(opts, b.port(), a.port(), c.port(), uint16(health.Listener.Addr().(*net.TCPAddr).Port))
 		return s, e
 	})
 	if err != nil {
@@ -174,6 +174,7 @@ func TestVentoQAVLESSAutoSelectAndFailover(t *testing.T) {
 			t.Fatalf("%s timeout health A=%d B=%d C=%d", label, a.health.Load(), b.health.Load(), c.accepts.Load())
 		}
 	}
+	// The slow peer B is first in provider order; A winning proves real history.
 	wait("startup health", func() bool { return healthHits.Load() == 2 && a.idle() && b.idle() })
 	time.Sleep(100 * time.Millisecond)
 	transport := data.Client().Transport.(*http.Transport).Clone()

@@ -59,8 +59,9 @@ jobs:
           cp qa/singbox-scoped-auto-health-followup/libbox_vless_auto_manual_fixture_test.go pinned-core/experimental/libbox/vento_qa_vless_auto_manual_fixture_test.go
           (cd pinned-core && python ../qa/singbox-scoped-auto-health-followup/patch_health_followup.py)
           sha256sum qa/singbox-scoped-auto-health-followup/* > evidence/health-fix-input-sha256.txt
+          (cd pinned-core && python ../qa/singbox-scoped-auto-selection/patch_batch_owner.py)
           cp qa/singbox-scoped-auto-selection/libbox_vless_auto_selection_fixture_test.go pinned-core/experimental/libbox/vento_qa_vless_auto_selection_fixture_test.go
-          sha256sum qa/singbox-scoped-auto-selection/*.go > evidence/selection-input-sha256.txt
+          sha256sum qa/singbox-scoped-auto-selection/*.go qa/singbox-scoped-auto-selection/*.py > evidence/selection-input-sha256.txt
           (cd pinned-core && git grep -n -E 'URLTestOutbounds\(|urltest\.URLTest\(|VentoQABindHealthRun' -- protocol/group common/urltest daemon) > evidence/health-callsite-postpatch.txt
           (cd pinned-core && git diff -- protocol/group/urltest.go protocol/group/urltest_runs_lx.go common/urltest/urltest.go) > evidence/urltest-applied-diff.txt
       - name: Observe actual URLTest startup probes through isolated VLESS peers
