@@ -13,6 +13,11 @@ final class TestProviderMetadata {
         "announce","sub-info-text","subscription-userinfo","profile-update-interval",
         "support-url","support-email","sort-order","subscriptions-sort-type","profile-web-page-url","homepage","announce-url"
     ));
+    private static final String[][] ALIAS_FAMILIES={
+        {"profile-title","profile-name","subscription-name"},
+        {"sort-order","subscriptions-sort-type"},
+        {"profile-web-page-url","homepage"}
+    };
     final String title;
     final TestSubscriptions.ProviderInfo info;
     private TestProviderMetadata(String title,TestSubscriptions.ProviderInfo info){this.title=title;this.info=info;}
@@ -33,6 +38,7 @@ final class TestProviderMetadata {
         String layer=body.startsWith("\uFEFF")?body.substring(1):body;
         for(int depth=0;depth<3;depth++){
             StringBuilder rest=new StringBuilder();
+            Map<String,String> layerValues=new HashMap<>();
             for(String raw:layer.split("\\n")){
                 String line=raw.trim();
                 if(line.startsWith("#")){
@@ -40,10 +46,21 @@ final class TestProviderMetadata {
                     if(sep>1){
                         String key=line.substring(1,sep).trim().toLowerCase(Locale.ROOT);
                         String value=line.substring(sep+1).trim();
-                        if(KEYS.contains(key))values.putIfAbsent(key,value.length()<=8192?value:"");
+                        if(KEYS.contains(key))layerValues.putIfAbsent(key,value.length()<=8192?value:"");
                     }
                 } else {rest.append(raw).append('\n');}
             }
+            // All spellings of a display field belong to one layer.
+            // Retain canonical priority within that layer and preserve blank withdrawal.
+            for(String[] family:ALIAS_FAMILIES){
+                if(!values.containsKey(family[0])){
+                    for(String key:family){
+                        if(layerValues.containsKey(key)){values.put(family[0],layerValues.get(key));break;}
+                    }
+                }
+                for(String key:family)layerValues.remove(key);
+            }
+            layerValues.forEach(values::putIfAbsent);
             String text=rest.toString().trim();
             if(text.isEmpty()||text.contains("://")||text.startsWith("{")||text.startsWith("["))break;
             String decoded=decode(text,TestProfiles.MAX_INPUT);

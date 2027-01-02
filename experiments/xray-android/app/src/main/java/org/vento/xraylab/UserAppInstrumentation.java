@@ -1417,6 +1417,20 @@ public final class UserAppInstrumentation extends Instrumentation {
                     TestProviderMetadata suppressed=TestProviderMetadata.read(payload,key->"sort-order".equals(key)||"support-email".equals(key)?"":null,now);
                     require(suppressed.info.sortOrder.isEmpty()&&suppressed.info.supportEmail.isEmpty(),"Header withdrawal resurrected inline data");
                 }
+                String stale="#profile-title: Stale title\n#sort-order: name\n#profile-web-page-url: https://old.example.com\n"+first()+"\n"+second();
+                String staleEncoded=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(stale.getBytes(StandardCharsets.UTF_8));
+                String aliases="#profile-name: Current title\n#subscriptions-sort-type: ping\n#homepage: https://current.example.com\n"+staleEncoded;
+                for(String payload:new String[]{aliases,java.util.Base64.getEncoder().encodeToString(aliases.getBytes(StandardCharsets.UTF_8))}){
+                    TestProviderMetadata current=TestProviderMetadata.read(payload,key->null,now);
+                    require("Current title".equals(current.title)&&"ping".equals(current.info.sortOrder)&&"https://current.example.com".equals(current.info.websiteUrl),"Nested canonical alias overrode current provider metadata");
+                    require(TestProfiles.parse(payload).profiles.size()==2,"Alias correction lost rows");
+                    TestProviderMetadata header=TestProviderMetadata.read(payload,key->"subscription-name".equals(key)?"Header":("sort-order".equals(key)?"":("homepage".equals(key)?"https://header.example.com":null)),now);
+                    require("Header".equals(header.title)&&header.info.sortOrder.isEmpty()&&"https://header.example.com".equals(header.info.websiteUrl),"Header alias precedence changed");
+                }
+                TestProviderMetadata same=TestProviderMetadata.read("#profile-name: Alias\n#profile-title: Canonical\n#subscriptions-sort-type: ping\n#sort-order: none\n"+staleEncoded,key->null,now);
+                require("Canonical".equals(same.title)&&"none".equals(same.info.sortOrder),"Current layer priority changed");
+                TestProviderMetadata withdrawn=TestProviderMetadata.read("#profile-name: \n#subscriptions-sort-type: \n#homepage: \n"+staleEncoded,key->null,now);
+                require(withdrawn.title.isEmpty()&&withdrawn.info.sortOrder.isEmpty()&&withdrawn.info.websiteUrl.isEmpty(),"Withdrawn provider alias revived");
             });
             check("Scheduled refresh timing is conservative across all intervals",()->{
                 long hour=3600000L,base=100*hour;
