@@ -150,10 +150,10 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-route.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
+          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestVentoQAScopedRouterStaticUDP':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
-          assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==20
-          print('PINNED_ROUTE_QA_PASS tests=20 baseline=10')
+          assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==30
+          print('PINNED_ROUTE_QA_PASS tests=30 baseline=10')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()

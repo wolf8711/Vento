@@ -16,6 +16,8 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing/common/buf"
+	SBufio "github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service"
@@ -191,4 +193,116 @@ func TestVentoQAScopedRouterUDPChain(t *testing.T) {
 		peer.Close()
 	}
 	fmt.Println("VENTO_QA_ROUTE_PASS static_udp_chain denied_before_open=1 actual_echo=1 retired_closed=1")
+}
+
+// Model the inbound packet-address translation a real TUN/proxy inbound does:
+// reads supply the requested destination; replies go to the fixture client.
+// Both directions still use real independent localhost UDP socket payloads.
+type ventoQARoutePacketIngress struct {
+	N.PacketConn
+	target, client M.Socksaddr
+}
+
+func (p *ventoQARoutePacketIngress) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
+	_, err := p.PacketConn.ReadPacket(buffer)
+	return p.target, err
+}
+func (p *ventoQARoutePacketIngress) WritePacket(buffer *buf.Buffer, _ M.Socksaddr) error {
+	return p.PacketConn.WritePacket(buffer, p.client)
+}
+
+// Actual pinned router -> static selector -> packet ConnectionManager copy
+// loops; an independent UDP endpoint observes each payload and returns an echo.
+func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
+	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped"} {
+		func() {
+			peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			inbound, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inbound.Close()
+			client, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_ = peer.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = inbound.SetDeadline(time.Now().Add(2 * time.Second))
+			_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+			typ := "socks"
+			if mode == "implicit-direct" || mode == "explicit-direct" {
+				typ = "direct"
+			}
+			leaf := &ventoQARouteLeaf{resolveNode: resolveNode{tag: "leaf"}, typ: typ}
+			selector := &ventoQARouteSelector{resolveGroup{resolveNode{tag: "selector"}, leaf}}
+			path := []adapter.VentoTestMember{ventoQARouteMember(selector, false), ventoQARouteMember(leaf, mode == "explicit-direct")}
+			if mode == "wrong-path" {
+				path[0].Tag = "wrong"
+			}
+			scope := adapter.NewVentoTestScope(path)
+			defer scope.Retire()
+			if mode == "retired" {
+				scope.Retire()
+			}
+			bg := context.Background()
+			ctx := scope.Context(bg)
+			if mode == "unscoped" {
+				ctx = bg
+			}
+			logger := log.NewNOPFactory().NewLogger("vento-qa-udp")
+			manager := NewConnectionManager(service.ContextWithPtr(bg, urltest.NewHistoryStorage()), logger)
+			defer manager.CloseAll()
+			router := &Router{ctx: bg, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
+			ingress := &ventoQARoutePacketIngress{PacketConn: SBufio.NewPacketConn(inbound), target: M.ParseSocksaddr(peer.LocalAddr().String()), client: M.ParseSocksaddr(client.LocalAddr().String())}
+			// Queue a real payload before routing, including for denied cases.
+			if _, err = client.WriteTo([]byte("ROUTED-UP"), inbound.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+			finish := make(chan error, 1)
+			router.RoutePacketConnectionEx(ctx, ingress, adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:443"), Domain: "fixture.invalid"}, N.OnceClose(func(err error) { finish <- err }))
+			allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped"
+			if !allow {
+				select {
+				case e := <-finish:
+					if !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
+						t.Fatalf("%s wrong result %v", mode, e)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s completion timeout", mode)
+				}
+				_ = peer.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+				b := make([]byte, 16)
+				if _, _, err = peer.ReadFrom(b); err == nil || leaf.calls.Load() != 0 {
+					t.Fatalf("%s denied route opened or payload leaked", mode)
+				}
+				return
+			}
+			b := make([]byte, 32)
+			n, from, e := peer.ReadFrom(b)
+			if e != nil || string(b[:n]) != "ROUTED-UP" {
+				t.Fatalf("%s exact peer payload %q %v", mode, b[:n], e)
+			}
+			if _, e = peer.WriteTo([]byte("ROUTED-DOWN"), from); e != nil {
+				t.Fatal(e)
+			}
+			n, _, e = client.ReadFrom(b)
+			if e != nil || string(b[:n]) != "ROUTED-DOWN" || leaf.calls.Load() != 1 {
+				t.Fatalf("%s exact client payload %q %v", mode, b[:n], e)
+			}
+			if mode != "unscoped" {
+				scope.Retire()
+				select {
+				case <-finish:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s retired UDP route did not terminate", mode)
+				}
+			}
+		}()
+	}
+	fmt.Println("VENTO_QA_ROUTE_PASS static_udp full_router_echo=3 denied_before_open=3 retired_closed=2 unscoped_control=1")
 }
