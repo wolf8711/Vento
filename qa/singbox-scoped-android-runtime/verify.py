@@ -3,15 +3,19 @@ import json,re,sys
 from pathlib import Path
 raw=Path(sys.argv[1]).read_text(errors="replace")
 rows=[json.loads(line) for line in Path(sys.argv[2]).read_text().splitlines()]
-marker=re.findall(r"SCOPED_ANDROID_TUN_PASS allowed1=([a-f0-9]{32}) allowed2=([a-f0-9]{32}) denied=([a-f0-9]{32}) retired=1 exact_vpn=1",raw)
+marker=re.findall(r"SCOPED_ANDROID_HELD_TUN_PASS allowed1=([a-f0-9]{32}) allowed2=([a-f0-9]{32}) denied=([a-f0-9]{32}) held=([a-f0-9]{32}) retired=1 held_closed=1 exact_vpn=1",raw)
 assert len(marker)==1, marker
-a,b,denied=marker[0];assert len({a,b,denied})==3
+a,b,denied,held=marker[0];assert len({a,b,denied,held})==4
 assert not any(r.get("leaf")!="A" for r in rows),rows
 assert not any(r["kind"] in ("wrong_destination","bad_request") for r in rows),rows
 requests=[r for r in rows if r["kind"]=="socks_request"]
-assert requests==[{"kind":"socks_request","leaf":"A","port":38090}]*2,requests
+assert requests==[{"kind":"socks_request","leaf":"A","port":38090}]*3,requests
 payloads=[r for r in rows if r["kind"]=="tls_payload"]
 assert {r["nonce"] for r in payloads}=={a,b} and len(payloads)==2,payloads
 assert all(r["port"]==38090 for r in payloads),payloads
-assert len([r for r in rows if r["kind"]=="socks_accept"])==2,rows
-print("SCOPED_ANDROID_HOST_PASS exact_tls=2 denied_member=0 direct=0 retire=1")
+assert len([r for r in rows if r["kind"]=="socks_accept"])==3,rows
+assert [r for r in rows if r["kind"]=="held_payload"]==[{"kind":"held_payload","leaf":"A","port":38090,"nonce":held}],rows
+closes=[r for r in rows if r["kind"]=="held_close"]
+assert len(closes)==1 and closes[0]["nonce"]==held and closes[0]["port"]==38090 and closes[0]["result"] in ("eof","reset") and 0<=closes[0]["ms"]<12000,closes
+assert len(rows)==len([r for r in rows if r["kind"] in ("socks_accept","socks_request","tls_payload","held_payload","held_close")]),rows
+print("SCOPED_ANDROID_HELD_HOST_PASS exact_tls=2 held=1 native_close_ms=%d denied_member=0 direct=0 retire=1"%closes[0]["ms"])

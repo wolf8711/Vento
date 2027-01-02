@@ -24,10 +24,24 @@ def serve_tls(raw,label,port):
             chunk=tls.recv(1024)
             if not chunk:return
             buf+=chunk
-        m=re.fullmatch(rb"GET /scope/([0-9a-f]{32}) HTTP/1\.1\r\nHost: 10\.0\.2\.2\r\nConnection: close\r\n\r\n",buf)
+        m=re.fullmatch(rb"GET /(scope|hold)/([0-9a-f]{32}) HTTP/1\.1\r\nHost: 10\.0\.2\.2\r\nConnection: close\r\n\r\n",buf)
         if not m:
             log(kind="bad_request",leaf=label,port=port);return
-        nonce=m.group(1).decode("ascii");body=(label+":"+nonce).encode("ascii")
+        nonce=m.group(2).decode("ascii")
+        if m.group(1)==b"hold":
+            tls.settimeout(40)
+            body=("H:"+nonce).encode("ascii")
+            log(kind="held_payload",leaf=label,port=port,nonce=nonce)
+            started=time.monotonic()
+            tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n"+body)
+            try:
+                observed=tls.recv(1)
+                result="eof" if not observed else "unexpected_data"
+            except socket.timeout:result="timeout"
+            except (ConnectionResetError,BrokenPipeError,ssl.SSLEOFError):result="reset"
+            log(kind="held_close",leaf=label,port=port,nonce=nonce,result=result,ms=round(1000*(time.monotonic()-started)))
+            return
+        body=(label+":"+nonce).encode("ascii")
         log(kind="tls_payload",leaf=label,port=port,nonce=nonce)
         tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: "+str(len(body)).encode()+b"\r\nConnection: close\r\n\r\n"+body)
         # Send close_notify. A waiting client reads clean EOF.

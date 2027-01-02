@@ -16,6 +16,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
+import java.io.IOException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
@@ -96,12 +98,34 @@ class ScopedBindingRuntimeFixtureTest {
             val again=UUID.randomUUID().toString().replace("-","")
             val reply2=request(net,tls,38090,again)
             assertTrue(reply2.startsWith("HTTP/1.1 200 OK\r\n") && reply2.endsWith("A:$again"))
-            service.stopOwner()
-            assertTrue("native retirement timeout",ScopedBindingFixtureService.done.await(15,TimeUnit.SECONDS))
-            ScopedBindingFixtureService.error?.let{throw AssertionError("native retirement failed",it)}
-            assertNull(ScopedBindingFixtureService.cleanupError);assertTrue(ScopedBindingFixtureService.retired)
-            assertTrue(policy("READ"))
-            Log.i("ScopedBindingFixture","SCOPED_ANDROID_TUN_PASS allowed1=$nonce allowed2=$again denied=$denied retired=1 exact_vpn=1")
+            // Keep a third authenticated TLS stream open across the native
+            // scope retirement. The host deliberately never closes first.
+            val hold=UUID.randomUUID().toString().replace("-","")
+            val heldRaw=net.socketFactory.createSocket()
+            heldRaw.connect(InetSocketAddress("10.0.2.2",38090),2500)
+            heldRaw.soTimeout=2500
+            val held=(tls.socketFactory.createSocket(heldRaw,"10.0.2.2",38090,true) as SSLSocket)
+            try {
+                held.sslParameters=held.sslParameters.apply{endpointIdentificationAlgorithm="HTTPS"}
+                held.startHandshake()
+                held.outputStream.write("GET /hold/$hold HTTP/1.1\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                held.outputStream.flush()
+                val prefix="HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\nH:$hold".toByteArray(Charsets.US_ASCII)
+                for(expected in prefix) assertEquals(expected.toInt() and 255,held.inputStream.read())
+                assertTrue(service.network()==net && policy("READ"))
+                service.stopOwner()
+                assertTrue("native retirement timeout",ScopedBindingFixtureService.done.await(15,TimeUnit.SECONDS))
+                ScopedBindingFixtureService.error?.let{throw AssertionError("native retirement failed",it)}
+                assertNull(ScopedBindingFixtureService.cleanupError);assertTrue(ScopedBindingFixtureService.retired)
+                assertTrue(policy("READ"))
+                val closure=runCatching{held.inputStream.read()}
+                assertTrue("retired socket produced payload or merely timed out: $closure",
+                    closure.getOrNull()==-1 || (closure.exceptionOrNull() is IOException && closure.exceptionOrNull() !is SocketTimeoutException))
+                // Do not close this client socket for 15 seconds. The host
+                // must independently see the native close in under 12 seconds.
+                SystemClock.sleep(15000)
+                Log.i("ScopedBindingFixture","SCOPED_ANDROID_HELD_TUN_PASS allowed1=$nonce allowed2=$again denied=$denied held=$hold retired=1 held_closed=1 exact_vpn=1")
+            } finally { runCatching{held.close()};runCatching{heldRaw.close()} }
         } finally {
             ScopedBindingFixtureService.instance?.stopOwner()
             if(ScopedBindingFixtureService.instance!=null) ScopedBindingFixtureService.done.await(20,TimeUnit.SECONDS)
