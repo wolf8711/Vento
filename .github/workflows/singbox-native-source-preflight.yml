@@ -127,6 +127,22 @@ jobs:
           old='outbound := chain[len(chain)-1]'
           assert s.count(old)==2
           s=s.replace(old,'outbound := qaOutbound')
+          # Explicitly deny the currently unsupported scoped early paths.
+          # This is not a DNS implementation or a pre-match/TUN/system proof.
+          for old,extra,count in [
+            ('if metadata.InboundDetour != "" {','if err := adapter.VentoQARejectEarlyRoute(ctx); err != nil { return err }',2),
+            ('if metadata.InboundType == C.TypeTun && metadata.Protocol == C.ProtocolDNS {','if err := adapter.VentoQARejectEarlyRoute(ctx); err != nil { return err }',2),
+            ('case *R.RuleActionHijackDNS:\n\t\t\tfor _, buffer := range slices.Backward(buffers) {','if err := adapter.VentoQARejectEarlyRoute(ctx); err != nil { buf.ReleaseMulti(buffers); return err }',1),
+            ('case *R.RuleActionHijackDNS:\n\t\t\treturn r.hijackDNSPacket(ctx, conn, packetBuffers, metadata, onClose)','if err := adapter.VentoQARejectEarlyRoute(ctx); err != nil { N.ReleaseMultiPacketBuffer(packetBuffers); return err }',1),
+            ('case *R.RuleActionResolve:\n\t\t\tfatalErr = r.actionResolve(ctx, metadata, action)','if err := adapter.VentoQARejectEarlyRoute(ctx); err != nil { fatalErr = err; return }',1),
+          ]:
+            assert s.count(old)==count, (old,s.count(old))
+            lines=old.split('\n')
+            if len(lines)==1:
+              new=old+'\n\t\t'+extra
+            else:
+              new=lines[0]+'\n\t\t\t'+extra+'\n'+'\n'.join(lines[1:])
+            s=s.replace(old,new)
           p.write_text(s)
           PYQA
           cp ../qa/singbox-native-selection-fixture/admission.go adapter/vento_qa_selection.go
@@ -150,10 +166,10 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-route.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestVentoQAScopedRouterStaticUDP':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
+          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestVentoQAScopedRouterStaticUDP':10,'TestVentoQAScopedRouterEarlyPaths':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
-          assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==30
-          print('PINNED_ROUTE_QA_PASS tests=30 baseline=10')
+          assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==40
+          print('PINNED_ROUTE_QA_PASS tests=40 baseline=10')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()

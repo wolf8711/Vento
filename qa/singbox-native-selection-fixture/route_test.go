@@ -15,7 +15,9 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/urltest"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
+	R "github.com/sagernet/sing-box/route/rule"
 	"github.com/sagernet/sing/common/buf"
 	SBufio "github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
@@ -305,4 +307,71 @@ func TestVentoQAScopedRouterStaticUDP(t *testing.T) {
 		}()
 	}
 	fmt.Println("VENTO_QA_ROUTE_PASS static_udp full_router_echo=3 denied_before_open=3 retired_closed=2 unscoped_control=1")
+}
+
+// Stub rule uses the actual pinned matchRule action dispatch. It never
+// produces external DNS data. Scoped early paths are explicitly unsupported
+// in this QA fixture and must be denied before a resolver/detour is called.
+type ventoQAEarlyRule struct {
+	adapter.Rule
+	action adapter.RuleAction
+}
+
+func (r *ventoQAEarlyRule) Match(*adapter.InboundContext) bool { return true }
+func (r *ventoQAEarlyRule) Action() adapter.RuleAction         { return r.action }
+func (r *ventoQAEarlyRule) String() string                     { return "local-early-fixture" }
+func TestVentoQAScopedRouterEarlyPaths(t *testing.T) {
+	for _, mode := range []string{"inbound-detour", "tun-dns", "rule-hijack", "rule-resolve"} {
+		for _, network := range []string{N.NetworkTCP, N.NetworkUDP} {
+			func() {
+				bg := context.Background()
+				scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{{Tag: "ordinary", Type: "socks"}})
+				defer scope.Retire()
+				ctx := scope.Context(bg)
+				logger := log.NewNOPFactory().NewLogger("vento-qa-early")
+				// Nil inbound/DNS/connection managers deliberately fail if a forbidden
+				// dispatch bypasses the scoped guard. No external traffic is possible.
+				r := &Router{ctx: bg, logger: logger}
+				metadata := adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:443"), Domain: "fixture.invalid"}
+				switch mode {
+				case "inbound-detour":
+					metadata.InboundDetour = "forbidden"
+				case "tun-dns":
+					metadata.InboundType = C.TypeTun
+					metadata.Protocol = C.ProtocolDNS
+				case "rule-hijack":
+					r.rules = []adapter.Rule{&ventoQAEarlyRule{action: &R.RuleActionHijackDNS{}}}
+				case "rule-resolve":
+					r.rules = []adapter.Rule{&ventoQAEarlyRule{action: &R.RuleActionResolve{}}}
+				}
+				done := make(chan error, 1)
+				callback := N.OnceClose(func(err error) { done <- err })
+				if network == N.NetworkTCP {
+					a, b := net.Pipe()
+					defer a.Close()
+					defer b.Close()
+					r.RouteConnectionEx(ctx, b, metadata, callback)
+				} else {
+					p, err := net.ListenPacket("udp4", "127.0.0.1:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer p.Close()
+					r.RoutePacketConnectionEx(ctx, SBufio.NewPacketConn(p), metadata, callback)
+				}
+				select {
+				case e := <-done:
+					if !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
+						t.Fatalf("%s %s unexpected result %v", mode, network, e)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s %s no closure", mode, network)
+				}
+			}()
+		}
+	}
+	if err := adapter.VentoQARejectEarlyRoute(context.Background()); err != nil {
+		t.Fatal("unscoped control rejected", err)
+	}
+	fmt.Println("VENTO_QA_ROUTE_PASS early_paths tcp_udp_denied=8 unscoped_guard_unchanged=1")
 }

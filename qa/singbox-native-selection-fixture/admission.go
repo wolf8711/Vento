@@ -288,3 +288,13 @@ func (o *ventoQARouteOutbound) DialContext(ctx context.Context, network string, 
 func (o *ventoQARouteOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
 	return VentoQAListenPacket(ctx, o.Outbound, destination)
 }
+
+// QA experiment only: the scoped fixture cannot certify early DNS resolution,
+// DNS hijacking or inbound detours. Reject those paths rather than letting an
+// untested path bypass the leaf-open witness. Unscoped operation is unchanged.
+func VentoQARejectEarlyRoute(ctx context.Context) error {
+	if _, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection); ok {
+		return ErrVentoTestSelectionDenied
+	}
+	return nil
+}
