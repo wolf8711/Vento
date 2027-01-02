@@ -41,8 +41,9 @@ func (s *StartedService) VentoQAMobileAutoStatus() (string,error) {
     selected:=g.Selected("tcp")
     if selected==nil{return "",nil}
     h:=s.instance.urlTestHistoryStorage
-    a,b,c:=h.LoadURLTestHistory("peer-a")!=nil,h.LoadURLTestHistory("peer-b")!=nil,h.LoadURLTestHistory("peer-c")!=nil
-    return fmt.Sprintf("%s:%t:%t:%t",selected.Tag(),a,b,c),nil
+    delay:=func(tag string) int { v:=h.LoadURLTestHistory(tag); if v==nil{return -1}; return int(v.Delay) }
+    a,b,c:=delay("peer-a"),delay("peer-b"),delay("peer-c")
+    return fmt.Sprintf("%s:%t:%t:%t:%d:%d:%d",selected.Tag(),a>=0,b>=0,c>=0,a,b,c),nil
 }
 
 func (s *StartedService) VentoQAMobileAutoRecheck() error {
