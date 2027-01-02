@@ -466,14 +466,14 @@ jobs:
             assert sum(f'VENTO_QA_DOT_{key}_PASS' in x.get('Output','') for x in entries)==n,(key,n)
           print('PINNED_SCOPED_DOT_QA_PASS tests=220')
           PYQA
-          go test -race -count=1 -timeout 3m -json -run '^TestVentoQAOrdinaryDoTBaseline$' ./dns/transport | tee ../qa-dns-tls-baseline.json
+          go test -race -count=10 -timeout 3m -json -run '^TestVentoQAOrdinaryDoTBaseline$' ./dns/transport | tee ../qa-dns-tls-baseline.json
           python - <<'PYQA'
           import json
           entries=[json.loads(line) for line in open('../qa-dns-tls-baseline.json')]
-          assert {x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x}=={'TestVentoQAOrdinaryDoTBaseline'}
+          assert [x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x]==['TestVentoQAOrdinaryDoTBaseline']*10
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
-          assert sum('VENTO_QA_DOT_ORDINARY_PASS' in x.get('Output','') for x in entries)==1
-          print('PINNED_ORDINARY_DOT_QA_PASS tests=1')
+          assert sum('VENTO_QA_DOT_ORDINARY_PASS query=1 probe_A=1 probe_AAAA=1 sockets=2 defaults=0' in x.get('Output','') for x in entries)==10
+          print('PINNED_ORDINARY_DOT_QA_PASS tests=10')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()
