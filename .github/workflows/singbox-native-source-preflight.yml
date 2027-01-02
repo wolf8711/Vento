@@ -377,6 +377,41 @@ jobs:
           assert sum('VENTO_QA_UDP_DNS_ORDINARY_PASS' in x.get('Output','') for x in entries)==1
           print('PINNED_ORDINARY_UDP_DNS_QA_PASS tests=1')
           PYQA
+      - name: Verify actual scoped DNS over HTTPS with independently trusted peers
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          python ../qa/singbox-native-selection-fixture/patch_dns_https.py
+          cp ../qa/singbox-native-selection-fixture/dns_https.go dns/transport/vento_qa_dns_https.go
+          cp ../qa/singbox-native-selection-fixture/dns_https_test.go dns/transport/vento_qa_dns_https_test.go
+          sha256sum dns/transport/vento_qa_dns_https.go dns/transport/vento_qa_dns_https_test.go ../qa/singbox-native-selection-fixture/patch_dns_https.py | tee ../qa-dns-https-hashes.txt
+          git diff -- dns/transport/https.go > ../qa-dns-https-diff.txt
+          go test -race -count=10 -timeout 8m -json -run '^TestVentoQAScopedDoH' ./dns/transport | tee ../qa-dns-https.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-https.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          p='TestVentoQAScopedDoH'
+          expected={**{p+name:10 for name in ('Isolation','Denied','WrongResponse','Retirement')},**{p+'WrongResponse/'+mode:10 for mode in ('wrong-id','wrong-question','wrong-qr','truncated','wrong-type','redirect','status','oversize','chunked-oversize','malformed','wrong-cert')},**{p+'Retirement/'+mode:10 for mode in ('caller','owner','scope')}}
+          assert counts==expected,counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for key,n in [('ISOLATION',10),('DENIED',10),('WRONG',110),('RETIRED',30)]:
+            assert sum(f'VENTO_QA_DOH_{key}_PASS' in x.get('Output','') for x in entries)==n
+          print('PINNED_SCOPED_DOH_QA_PASS tests=180')
+          PYQA
+          go test -race -count=1 -timeout 3m -json -run '^TestVentoQAOrdinaryDoHBaseline$' ./dns/transport | tee ../qa-dns-https-baseline.json
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-dns-https-baseline.json')]
+          assert {x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x}=={'TestVentoQAOrdinaryDoHBaseline'}
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_DOH_ORDINARY_PASS' in x.get('Output','') for x in entries)==1
+          print('PINNED_ORDINARY_DOH_QA_PASS tests=1')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -405,3 +440,7 @@ jobs:
             qa-dns-udp-diff.txt
             qa-dns-udp.json
             qa-dns-udp-baseline.json
+            qa-dns-https-hashes.txt
+            qa-dns-https-diff.txt
+            qa-dns-https.json
+            qa-dns-https-baseline.json
