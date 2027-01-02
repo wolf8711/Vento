@@ -583,6 +583,26 @@ jobs:
           assert sum('VENTO_QA_MOBILE_BOUNDARY_PASS malformed=7 platform_start=1 platform_close=1 http204=1 retired=1' in x.get('Output','') for x in entries)==3
           print('PINNED_LIBBOX_MOBILE_BOUNDARY_PASS')
           PYQA
+      - name: Test real loopback TCP VLESS through disposable scoped libbox
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          cp ../qa/singbox-native-selection-fixture/daemon_vless_fixture.go daemon/vento_qa_vless_fixture.go
+          cp ../qa/singbox-native-selection-fixture/libbox_vless_fixture_test.go experimental/libbox/vento_qa_vless_fixture_test.go
+          sha256sum daemon/vento_qa_vless_fixture.go experimental/libbox/vento_qa_vless_fixture_test.go | tee ../qa-vless-fixture-hashes.txt
+          go test -race -ldflags=-checklinkname=0 -count=3 -timeout 5m -json -run '^TestVentoQAVLESSRealLoopbackScopedCommand$' ./experimental/libbox | tee ../qa-vless-fixture.json
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-vless-fixture.json')]
+          assert [x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x]==['TestVentoQAVLESSRealLoopbackScopedCommand']*3
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_VLESS_REAL_LOOPBACK_PASS exact_vless_headers=2 exact_tls204=2 denied_member_sockets=0 ordinary_denied=1 retired=1' in x.get('Output','') for x in entries)==3
+          print('PINNED_SCOPED_VLESS_LOOPBACK_QA_PASS tests=3')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -632,4 +652,6 @@ jobs:
             qa-command-bridge.json
             qa-mobile-bridge-hashes.txt
             qa-mobile-bridge.json
+            qa-vless-fixture-hashes.txt
+            qa-vless-fixture.json
 
