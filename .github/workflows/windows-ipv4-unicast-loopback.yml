@@ -1,0 +1,40 @@
+name: Windows native loopback socket option QA
+on:
+  push:
+    branches: [qa/windows-ipv4-unicast-loopback]
+    paths:
+      - '.github/workflows/windows-ipv4-unicast-loopback.yml'
+      - 'qa/windows-ipv4-unicast-loopback/**'
+permissions:
+  contents: read
+jobs:
+  native-windows:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Test native IPv4 socket option and exact loopback TLS
+        shell: pwsh
+        working-directory: qa/windows-ipv4-unicast-loopback
+        run: |
+          New-Item -ItemType Directory -Force evidence | Out-Null
+          go version | Out-File evidence/go-version.txt -Encoding utf8
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | ConvertTo-Json | Out-File evidence/os.json -Encoding utf8
+          go test -count=5 -timeout=90s -json . | Tee-Object evidence/results.json
+          if ($LASTEXITCODE -ne 0) { throw 'native socket fixture failed' }
+          $entries = Get-Content evidence/results.json | ForEach-Object { $_ | ConvertFrom-Json }
+          if (@($entries | Where-Object { $_.Action -eq 'pass' -and $_.Test -eq 'TestNativeIPv4PinnedTLS' }).Count -ne 5) { throw 'missing five native passes' }
+          if (@($entries | Where-Object { $_.Action -in @('fail','skip') }).Count -ne 0) { throw 'unexpected failure or skip' }
+          if (@($entries | Where-Object { $_.Output -match 'WINDOWS_PINNED_LOOPBACK_TLS_PASS index=\d+ tls204=1 readback_before=1 readback_after=1 denied=3' }).Count -ne 5) { throw 'missing exact marker' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-windows-loopback-socket-qa
+          path: qa/windows-ipv4-unicast-loopback/evidence
+          if-no-files-found: error
