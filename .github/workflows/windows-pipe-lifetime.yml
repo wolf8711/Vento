@@ -1,0 +1,37 @@
+name: Windows anonymous pipe lifetime fixture
+on:
+  push:
+    branches: [qa/windows-wfp-scoped-lifetime]
+    paths:
+      - '.github/fixtures/windows-pipe-lifetime/**'
+      - '.github/workflows/windows-pipe-lifetime.yml'
+permissions:
+  contents: read
+jobs:
+  pipe-lifetime:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Run isolated OS subprocess tests
+        shell: pwsh
+        env:
+          GO111MODULE: 'off'
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go version | Tee-Object -FilePath pipe-lifetime.log
+          go test -v -count=3 -timeout 2m ./.github/fixtures/windows-pipe-lifetime/pipe_test.go 2>&1 | Tee-Object -Append -FilePath pipe-lifetime.log
+          if ($LASTEXITCODE -ne 0) { throw 'OS fixture failed' }
+          $markers = @(Select-String -Path pipe-lifetime.log -Pattern '^PIPE_NATIVE_PASS')
+          if ($markers.Count -ne 12) { throw "Expected 12 native result markers, got $($markers.Count)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-pipe-lifetime-raw
+          path: pipe-lifetime.log
