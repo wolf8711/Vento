@@ -11,7 +11,7 @@ final class TestProviderMetadata {
     private static final Set<String> KEYS=new HashSet<>(Arrays.asList(
         "profile-title","profile-name","subscription-name","profile-description","subscription-description",
         "announce","sub-info-text","subscription-userinfo","profile-update-interval",
-        "support-url","support-email","sort-order","profile-web-page-url","homepage","announce-url"
+        "support-url","support-email","sort-order","subscriptions-sort-type","profile-web-page-url","homepage","announce-url"
     ));
     final String title;
     final TestSubscriptions.ProviderInfo info;
@@ -34,12 +34,13 @@ final class TestProviderMetadata {
         for(int depth=0;depth<3;depth++){
             StringBuilder rest=new StringBuilder();
             for(String raw:layer.split("\\n")){
-                if(raw.startsWith("#")){
-                    int sep=raw.indexOf(':');
+                String line=raw.trim();
+                if(line.startsWith("#")){
+                    int sep=line.indexOf(':');
                     if(sep>1){
-                        String key=raw.substring(1,sep).trim().toLowerCase(Locale.ROOT);
-                        String value=raw.substring(sep+1).trim();
-                        if(KEYS.contains(key)&&!value.isEmpty()&&value.length()<=8192)values.putIfAbsent(key,value);
+                        String key=line.substring(1,sep).trim().toLowerCase(Locale.ROOT);
+                        String value=line.substring(sep+1).trim();
+                        if(KEYS.contains(key))values.putIfAbsent(key,value.length()<=8192?value:"");
                     }
                 } else {rest.append(raw).append('\n');}
             }
@@ -199,7 +200,7 @@ final class TestProviderMetadata {
         TestSubscriptions.ProviderInfo info=new TestSubscriptions.ProviderInfo(notice,upload,download,total,expire,
             number(value(header,inline,"profile-update-interval")),received,description,
             safeUrl(value(header,inline,"support-url")),safeUrl(value(header,inline,"profile-web-page-url","homepage")),
-            safeUrl(value(header,inline,"announce-url")),safeEmail(value(header,inline,"support-email")),value(header,inline,"sort-order"));
+            safeUrl(value(header,inline,"announce-url")),safeEmail(value(header,inline,"support-email")),value(header,inline,"sort-order","subscriptions-sort-type"));
         return new TestProviderMetadata(title,info);
     }
 }

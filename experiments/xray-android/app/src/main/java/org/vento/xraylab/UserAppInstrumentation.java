@@ -1401,6 +1401,23 @@ public final class UserAppInstrumentation extends Instrumentation {
                 TestSubscriptions.ProviderInfo hidden=TestProviderMetadata.read("#subscription-userinfo: expire=1800000000",key->"subscription-userinfo".equals(key)?"0":null,now).info;
                 require(hidden.expire==-1&&hidden.upload==-1&&hidden.total==-1,"Hidden usage resurrected inline metadata");
             });
+            check("Indented provider metadata and bounded double envelope preserve rows",()->{
+                long now=2000000000000L;
+                String inner="#profile-title: Inner provider\n#subscriptions-sort-type: name\n"+first()+"\n"+second()+"\ntuic://fixture@example.test:443#Named%20TUIC";
+                // Use an ordinary named unsupported protocol instead of an
+                // invented working profile. Its visible row must be retained.
+                String encoded=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(inner.getBytes(StandardCharsets.UTF_8));
+                String outer="  #profile-title: Outer provider\r\n #support-email: support@example.com\n#subscription-userinfo: upload=1; total=100\n"+encoded;
+                String doubleWrapped=java.util.Base64.getEncoder().encodeToString(outer.getBytes(StandardCharsets.UTF_8));
+                for(String payload:new String[]{outer,doubleWrapped}){
+                    TestProfiles.Result result=TestProfiles.parse(payload);
+                    require(result.rows.size()==3&&result.profiles.size()==2&&result.skipped==1&&"Named TUIC".equals(result.rows.get(2).name),"Nested provider envelope lost logical rows");
+                    TestProviderMetadata meta=TestProviderMetadata.read(payload,key->null,now);
+                    require("Outer provider".equals(meta.title)&&"support@example.com".equals(meta.info.supportEmail)&&"name".equals(meta.info.sortOrder)&&meta.info.upload==1&&meta.info.total==100,"Outer or inner provider metadata lost");
+                    TestProviderMetadata suppressed=TestProviderMetadata.read(payload,key->"sort-order".equals(key)||"support-email".equals(key)?"":null,now);
+                    require(suppressed.info.sortOrder.isEmpty()&&suppressed.info.supportEmail.isEmpty(),"Header withdrawal resurrected inline data");
+                }
+            });
             check("Scheduled refresh timing is conservative across all intervals",()->{
                 long hour=3600000L,base=100*hour;
                 for(long value:new long[]{hour/2,hour,2*hour,6*hour,12*hour,24*hour}){

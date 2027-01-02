@@ -419,6 +419,20 @@ final class TestProfiles {
                 if(looksLikeClash(raw)){parseClashYaml(raw,result,depth+1);return;}
                 String decoded=clean(raw);
                 if(decoded.contains("://")||decoded.startsWith("{")||decoded.startsWith("[")){result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;}
+                // One additional Base64 envelope is legitimate when a provider
+                // wraps an encoded list in display comments and encodes again.
+                // Require a recognized terminal catalog; do not recurse through
+                // arbitrary text or discard malformed provider rows.
+                if(depth==0&&!decoded.isEmpty()&&!decoded.equals(input)){
+                    try{
+                        String terminal=decode64(decoded).trim();
+                        if(terminal.startsWith("\uFEFF"))terminal=terminal.substring(1);
+                        String terminalText=clean(terminal);
+                        if(looksLikeWgConf(terminal)||looksLikeClash(terminal)||terminalText.contains("://")||terminalText.startsWith("{")||terminalText.startsWith("[")){
+                            result.format="BASE64_TEXT";parseText(decoded,result,depth+1);return;
+                        }
+                    }catch(IllegalArgumentException notEnvelope){/* Keep original inventory behavior. */}
+                }
             }catch(IllegalArgumentException ignored){}
         }
         for(String line:input.split("\\r?\\n")) {
