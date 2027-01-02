@@ -1,0 +1,185 @@
+--- a/app/observatory/observer.go
++++ b/app/observatory/observer.go
+@@ -33,7 +33,10 @@
+ }
+ 
+ func (o *Observer) GetObservation(ctx context.Context) (proto.Message, error) {
+-	return &ObservationResult{Status: o.status}, nil
++	o.statusLock.Lock()
++	defer o.statusLock.Unlock()
++	// Return a deep snapshot: the observer updates entries in place.
++	return proto.Clone(&ObservationResult{Status: o.status}), nil
+ }
+ 
+ func (o *Observer) Start() error {
+--- a/transport/internet/grpc/dial.go
++++ b/transport/internet/grpc/dial.go
+@@ -74,22 +74,25 @@
+ 		return nil, errors.New("Cannot dial gRPC").Base(err)
+ 	}
+ 	client := encoding.NewGRPCServiceClient(conn)
++	streamCtx, cancel := context.WithCancel(ctx)
+ 	if grpcSettings.MultiMode {
+ 		errors.LogDebug(ctx, "using gRPC multi mode service name: `"+grpcSettings.getServiceName()+"` stream name: `"+grpcSettings.getTunMultiStreamName()+"`")
+-		grpcService, err := client.(encoding.GRPCServiceClientX).TunMultiCustomName(ctx, grpcSettings.getServiceName(), grpcSettings.getTunMultiStreamName())
++		grpcService, err := client.(encoding.GRPCServiceClientX).TunMultiCustomName(streamCtx, grpcSettings.getServiceName(), grpcSettings.getTunMultiStreamName())
+ 		if err != nil {
++			cancel()
+ 			return nil, errors.New("Cannot dial gRPC").Base(err)
+ 		}
+-		return encoding.NewMultiHunkConn(grpcService, nil, nil), nil
++		return encoding.NewMultiHunkConn(grpcService, cancel, nil), nil
+ 	}
+ 
+ 	errors.LogDebug(ctx, "using gRPC tun mode service name: `"+grpcSettings.getServiceName()+"` stream name: `"+grpcSettings.getTunStreamName()+"`")
+-	grpcService, err := client.(encoding.GRPCServiceClientX).TunCustomName(ctx, grpcSettings.getServiceName(), grpcSettings.getTunStreamName())
++	grpcService, err := client.(encoding.GRPCServiceClientX).TunCustomName(streamCtx, grpcSettings.getServiceName(), grpcSettings.getTunStreamName())
+ 	if err != nil {
++		cancel()
+ 		return nil, errors.New("Cannot dial gRPC").Base(err)
+ 	}
+ 
+-	return encoding.NewHunkConn(grpcService, nil, nil), nil
++	return encoding.NewHunkConn(grpcService, cancel, nil), nil
+ }
+ 
+ func (d *dialer) getGrpcClient(ctx context.Context, dest net.Destination) (*grpc.ClientConn, error) {
+--- a/transport/internet/grpc/encoding/hunkconn.go
++++ b/transport/internet/grpc/encoding/hunkconn.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"io"
++	"sync"
+ 
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -24,16 +25,19 @@
+ }
+ 
+ type HunkReaderWriter struct {
+-	hc     HunkConn
+-	cancel context.CancelFunc
+-	done   *done.Instance
++	hc        HunkConn
++	cancel    context.CancelFunc
++	done      *done.Instance
++	sendMu    sync.Mutex
++	closeOnce sync.Once
++	closeErr  error
+ 
+ 	buf   []byte
+ 	index int
+ }
+ 
+ func NewHunkReadWriter(hc HunkConn, cancel context.CancelFunc) *HunkReaderWriter {
+-	return &HunkReaderWriter{hc, cancel, done.New(), nil, 0}
++	return &HunkReaderWriter{hc: hc, cancel: cancel, done: done.New()}
+ }
+ 
+ func NewHunkConn(hc HunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
+@@ -106,6 +110,8 @@
+ }
+ 
+ func (h *HunkReaderWriter) Write(buf []byte) (int, error) {
++	h.sendMu.Lock()
++	defer h.sendMu.Unlock()
+ 	if h.done.Done() {
+ 		return 0, io.ErrClosedPipe
+ 	}
+@@ -118,12 +124,18 @@
+ }
+ 
+ func (h *HunkReaderWriter) Close() error {
+-	if h.cancel != nil {
+-		h.cancel()
+-	}
+-	if sc, match := h.hc.(StreamCloser); match {
+-		return sc.CloseSend()
+-	}
+-
+-	return h.done.Close()
++	h.closeOnce.Do(func() {
++		_ = h.done.Close()
++		if h.cancel != nil {
++			h.cancel()
++		}
++		if sc, match := h.hc.(StreamCloser); match {
++			// Client stream cancellation first unblocks an in-flight Send.
++			// gRPC forbids calling CloseSend concurrently with SendMsg.
++			h.sendMu.Lock()
++			defer h.sendMu.Unlock()
++			h.closeErr = sc.CloseSend()
++		}
++	})
++	return h.closeErr
+ }
+--- a/transport/internet/grpc/encoding/multiconn.go
++++ b/transport/internet/grpc/encoding/multiconn.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"io"
++	"sync"
+ 
+ 	"github.com/xtls/xray-core/common/buf"
+ 	"github.com/xtls/xray-core/common/errors"
+@@ -20,15 +21,18 @@
+ }
+ 
+ type MultiHunkReaderWriter struct {
+-	hc     MultiHunkConn
+-	cancel context.CancelFunc
+-	done   *done.Instance
++	hc        MultiHunkConn
++	cancel    context.CancelFunc
++	done      *done.Instance
++	sendMu    sync.Mutex
++	closeOnce sync.Once
++	closeErr  error
+ 
+ 	buf [][]byte
+ }
+ 
+ func NewMultiHunkReadWriter(hc MultiHunkConn, cancel context.CancelFunc) *MultiHunkReaderWriter {
+-	return &MultiHunkReaderWriter{hc, cancel, done.New(), nil}
++	return &MultiHunkReaderWriter{hc: hc, cancel: cancel, done: done.New()}
+ }
+ 
+ func NewMultiHunkConn(hc MultiHunkConn, cancel context.CancelFunc, trustedXForwardedFor []string) net.Conn {
+@@ -86,6 +90,8 @@
+ 
+ func (h *MultiHunkReaderWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
+ 	defer buf.ReleaseMulti(mb)
++	h.sendMu.Lock()
++	defer h.sendMu.Unlock()
+ 	if h.done.Done() {
+ 		return io.ErrClosedPipe
+ 	}
+@@ -106,12 +112,18 @@
+ }
+ 
+ func (h *MultiHunkReaderWriter) Close() error {
+-	if h.cancel != nil {
+-		h.cancel()
+-	}
+-	if sc, match := h.hc.(StreamCloser); match {
+-		return sc.CloseSend()
+-	}
+-
+-	return h.done.Close()
++	h.closeOnce.Do(func() {
++		_ = h.done.Close()
++		if h.cancel != nil {
++			h.cancel()
++		}
++		if sc, match := h.hc.(StreamCloser); match {
++			// Client stream cancellation first unblocks an in-flight Send.
++			// gRPC forbids calling CloseSend concurrently with SendMsg.
++			h.sendMu.Lock()
++			defer h.sendMu.Unlock()
++			h.closeErr = sc.CloseSend()
++		}
++	})
++	return h.closeErr
+ }

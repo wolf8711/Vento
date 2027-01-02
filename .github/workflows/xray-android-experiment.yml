@@ -1,7 +1,7 @@
-name: Xray TEST 0.33 native flow witnessed app egress
+name: Xray TEST 0.33 candidate core concurrency verification
 on:
   push:
-    branches: [experiment/xray-android-033-source-witness]
+    branches: [qa/xray-android-core-concurrency]
     paths: ['experiments/xray-android/**', '.github/workflows/xray-android-experiment.yml']
 permissions:
   contents: read
@@ -53,7 +53,404 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           go get -tool golang.org/x/mobile/cmd/gobind@v0.0.0-20261210021432-8278c22f72ca
           go mod download
-          go test ./xray -run '^TestVentoTunTrafficCounters$' -count=1 -v
+          go mod verify
+          test "$(go list -m -f '{{.Version}}' github.com/xtls/xray-core)" = v1.260327.1-0.20261222153708-cb0b20ee851d
+          core="$(go list -m -f '{{.Dir}}' github.com/xtls/xray-core)"
+          test -d "$core"
+          candidate=/tmp/xray-lab/xray-core-concurrency
+          mkdir -p "$candidate"
+          cp -a "$core"/. "$candidate"/
+          chmod -R u+w "$candidate"
+          qa="$GITHUB_WORKSPACE/experiments/xray-android/qa/core-concurrency"
+          (
+            cd "$candidate"
+            cat <<'HASHES' | sha256sum -c
+          d9369a9f6636899b6cba7657561237ca57ae1611f33403d818f1b8e3a18e2111  app/observatory/observer.go
+          0a80c17b6d27e299fa48820e310d116b931ada93f86416b49990a84b95807da2  transport/internet/grpc/dial.go
+          d94789bb030f6188cb1d292f49d32484312292061eae6c05ecff181511af19e7  transport/internet/grpc/encoding/hunkconn.go
+          9e29242c475d17aa19ada9dfdf735f4bc96d6834d159c2859f2ce98864028da8  transport/internet/grpc/encoding/multiconn.go
+          HASHES
+            echo "d49449939069ee42e54ffa14d70af196e3add270479bfc12f450cbe50b82fa72  $qa/xray-concurrency-fixes.patch" | sha256sum -c
+            patch --batch --forward -p1 < "$qa/xray-concurrency-fixes.patch"
+            cp "$qa/vento_snapshot_race_test.go" app/observatory/
+            cp "$qa/vento_close_race_test.go" transport/internet/grpc/encoding/
+          )
+          go mod edit -replace github.com/xtls/xray-core="$candidate"
+          go test -race -count=20 -timeout 4m -json -run '^TestVento' github.com/xtls/xray-core/app/observatory github.com/xtls/xray-core/transport/internet/grpc/encoding > /tmp/xray-lab/xray-core-regressions.log
+          python3 - /tmp/xray-lab/xray-core-regressions.log <<'PY'
+          import json,sys,collections
+          rows=[json.loads(line) for line in open(sys.argv[1])]
+          c=collections.Counter(x['Action'] for x in rows if x.get('Test'))
+          print(c)
+          assert c['run']==c['pass']==80 and not c['fail'] and not c['skip']
+          PY
+          sha256sum "$qa/xray-concurrency-fixes.patch" "$candidate/app/observatory/observer.go" "$candidate/transport/internet/grpc/dial.go" "$candidate/transport/internet/grpc/encoding/hunkconn.go" "$candidate/transport/internet/grpc/encoding/multiconn.go" > /tmp/xray-lab/xray-core-candidate.log
+          go test ./xray -run '^TestVentoTunTrafficCounters
+          go list -m all > /tmp/xray-lab/modules.log
+          go list -m -json all > /tmp/xray-lab/module-metadata.log
+          gomobile init
+          gomobile bind -target android/amd64,android/arm64 -androidapi 24 -trimpath '-ldflags=-checklinkname=0 -s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384' -o "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" .
+          sha256sum "$GITHUB_WORKSPACE/experiments/xray-android/app/libs/libXray.aar" > /tmp/xray-lab/source-aar.log
+      - name: Prepare source and license notices for private test APK
+        run: |
+          set -eux
+          AAR=experiments/xray-android/app/libs/libXray.aar
+          ASSETS="$GITHUB_WORKSPACE/experiments/xray-android/app/src/main/assets"
+          mkdir -p "$ASSETS"
+          unzip -p "$AAR" jni/arm64-v8a/libgojni.so > /tmp/xray-lab/arm64-libgojni.so
+          go version -m /tmp/xray-lab/arm64-libgojni.so > /tmp/xray-lab/arm64-buildinfo.log
+          cd /tmp/xray-lab/source
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 go list -deps -json . > /tmp/xray-lab/arm64-packages.log
+          python3 "$GITHUB_WORKSPACE/experiments/xray-android/license_inventory.py" /tmp/xray-lab
+          cp /tmp/xray-lab/license-evidence.log "$ASSETS/native-license-evidence.txt"
+          cp "$GITHUB_WORKSPACE/LICENSE" "$ASSETS/vento-license.txt"
+          cp "$GITHUB_WORKSPACE/docs/XRAY_ANDROID_FEASIBILITY_AUDIT.md" "$ASSETS/source-notices.txt"
+          test -s "$ASSETS/GPL-3.0.txt"
+      - name: Build isolated APK
+        working-directory: experiments/xray-android
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify native libraries in both APK architectures
+        run: |
+          set -eux
+          APK=experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk
+          YAML_JAR=$(find "$HOME/.gradle/caches/modules-2/files-2.1/org.yaml/snakeyaml/2.4" -type f -name snakeyaml-2.4.jar -print -quit)
+          test -s "$YAML_JAR"
+          echo "ef779af5d29a9dde8cc70ce0341f5c6f7735e23edff9685ceaa9d35359b7bb7f  $YAML_JAR" | sha256sum -c
+          unzip -Z1 "$APK" | grep -Fx assets/snakeyaml-2.4-Apache-2.0.txt
+          unzip -Z1 "$APK" | grep -Fx assets/snakeyaml-2.4-NOTICE.txt
+          unzip -Z1 "$APK" | grep -Fx lib/x86_64/libgojni.so
+          unzip -Z1 "$APK" | grep -Fx lib/arm64-v8a/libgojni.so
+          unzip -p "$APK" lib/arm64-v8a/libgojni.so > /tmp/xray-lab/arm64-libgojni.so
+          readelf -h /tmp/xray-lab/arm64-libgojni.so | tee /tmp/xray-lab/arm64-elf.log
+          grep -E 'Machine:.*AArch64' /tmp/xray-lab/arm64-elf.log
+          sha256sum "$APK" > /tmp/xray-lab/apk-sha256.log
+      - name: Fetch exact verified 0.22 upgrade baseline (synthetic test only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          curl --retry 3 -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/17818946435/zip" -o /tmp/xray-lab/upgrade-baseline.zip
+          echo '6e11028c40e9b2fbddaf49be3d2d4718af8843a77bd645da259d8df140916eed  /tmp/xray-lab/upgrade-baseline.zip' | sha256sum -c
+          unzip -p /tmp/xray-lab/upgrade-baseline.zip app-debug.apk > /tmp/xray-lab/upgrade-baseline.apk
+          test -s /tmp/xray-lab/upgrade-baseline.apk
+      - name: Build independent probe app and stage one exact runtime artifact
+        run: |
+          set -eux
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0"
+          bash experiments/xray-android/qa/build-leakprobe.sh /tmp/xray-lab
+          mkdir -p /tmp/xray-lab/runtime-bundle/libxray-linux-x64
+          cp /tmp/xray-lab/libxray-linux-x64/xray /tmp/xray-lab/runtime-bundle/libxray-linux-x64/
+          cp /tmp/xray-lab/upgrade-baseline.apk /tmp/xray-lab/probe.apk /tmp/xray-lab/runtime-bundle/
+          cp experiments/xray-android/app/build/outputs/apk/debug/app-debug.apk /tmp/xray-lab/runtime-bundle/
+          cd /tmp/xray-lab/runtime-bundle
+          sha256sum app-debug.apk upgrade-baseline.apk probe.apk libxray-linux-x64/xray > SHA256SUMS
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-debug.apk > target-signer.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs probe.apk > probe-signer.txt
+          test "$(grep -F 'Signer #1 certificate SHA-256 digest:' target-signer.txt)" != "$(grep -F 'Signer #1 certificate SHA-256 digest:' probe-signer.txt)"
+      - name: Upload exact runtime bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab/runtime-bundle
+          if-no-files-found: error
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-lab-build-evidence
+          path: /tmp/xray-lab/*.log
+          if-no-files-found: warn
+  native:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          chmod +x libxray-linux-x64/xray
+          mkdir -p "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug"
+          cp app-debug.apk "$GITHUB_WORKSPACE/experiments/xray-android/app/build/outputs/apk/debug/"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start scoped physical DNS fixture for disposable emulator
+        run: |
+          set -eux
+          sudo env GITHUB_ACTIONS=true nohup python3 "$GITHUB_WORKSPACE/experiments/xray-android/qa/physical_dns.py" > /tmp/xray-lab/physical-dns.log 2>&1 &
+          for n in {1..20}; do
+            if grep -Fx PHYSICAL_DNS_READY /tmp/xray-lab/physical-dns.log; then break; fi
+            sleep 1
+          done
+          grep -Fx PHYSICAL_DNS_READY /tmp/xray-lab/physical-dns.log
+      - name: Native runtime, side-by-side preservation, UX, transport and catalog
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -dns-server 127.0.0.1
+          script: PHYSICAL_DNS_TEST=1 bash experiments/xray-android/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-native-api-${{ matrix.api }}
+          path: |
+            /tmp/xray-lab/*.log
+            /tmp/xray-lab/*.png
+            /tmp/xray-lab/SHA256SUMS
+          if-no-files-found: warn
+  quicktile:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real SystemUI tile lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: VENTO_QA_NOTIFICATION_GRANTED=${{ matrix.api == 36 && '1' || '0' }} bash experiments/xray-android/qa/run-quicktile.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-systemui-api-${{ matrix.api }}
+          path: /tmp/xray-lab/quicktile/
+          if-no-files-found: warn
+
+  widgets:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real framework AppWidgetHost click lifecycle (disposable emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-widgets.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-widgets-api-${{ matrix.api }}
+          path: /tmp/xray-lab/widgets/
+          if-no-files-found: warn
+
+  lan:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real authenticated LAN, independent UID, controlled TLS and teardown
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: chmod +x /tmp/xray-lab/libxray-linux-x64/xray && bash experiments/xray-android/qa/run-lan.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-lan-api-${{ matrix.api }}
+          path: /tmp/xray-lab/lan/
+          if-no-files-found: warn
+
+  split_routing:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exact VPN app include/exclude policy and independent UID payloads
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: chmod +x /tmp/xray-lab/libxray-linux-x64/xray && bash experiments/xray-android/qa/run-split-routing.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-split-api-${{ matrix.api }}
+          path: /tmp/xray-lab/split-routing/
+          if-no-files-found: warn
+
+  proof_api30:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [google_apis, default]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package
+        run: |
+          cd /tmp/xray-lab && sha256sum -c SHA256SUMS
+      - name: Exact candidate closed endpoint and witnessed controlled relay
+        run: bash experiments/xray-android/qa/api30-proof.sh 'system-images;android-30;${{ matrix.target }};x86_64'
+      - name: Filtered physical proof packet metadata
+        if: always()
+        run: |
+          python3 - /tmp/xray-lab/api30-proof <<'PY'
+          import json,pathlib,sys,re
+          out=pathlib.Path(sys.argv[1])
+          assert (out/"windows.jsonl").is_file(), "No proof window: emulator/network preflight failed; no app proof measured"
+          windows={r["kind"]:r["host_time_ns"]/1e9 for r in map(json.loads,(out/"windows.jsonl").read_text().splitlines())}
+          start,end=windows["closed-0-start"],windows["auto-end"]
+          dns=list(map(json.loads,(out/"physical-dns.jsonl").read_text().splitlines()))
+          proof_ips={a for r in dns if r["name"]=="connectivitycheck.gstatic.com" for a in r["answers"]}
+          lines=(out/"physical-proof-metadata.txt").read_text().splitlines()
+          relevant=[l for l in lines if start<=float(l.split()[0])<=end and ("connectivitycheck.gstatic.com" in l or any(" > "+ip+".443:" in l for ip in proof_ips))]
+          (out/"proof-window-packets.txt").write_text("\n".join(relevant))
+          print("PROOF_WINDOW_PACKETS="+str(len(relevant)))
+          assert not relevant
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-api30-proof-${{ matrix.target }}
+          path: /tmp/xray-lab/api30-proof/
+          if-no-files-found: warn
+
+  scheduled:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xray-lab-runtime-inputs
+          path: /tmp/xray-lab
+      - name: Verify identical package and setup KVM
+        run: |
+          set -eux
+          cd /tmp/xray-lab
+          sha256sum -c SHA256SUMS
+          chmod +x libxray-linux-x64/xray
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual background refresh, exact row and interval-generation cancellation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: ${{ matrix.api == 29 && 'default' || 'google_apis' }}
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash experiments/xray-android/qa/run-scheduled.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xray-033-scheduled-api-${{ matrix.api }}
+          path: /tmp/xray-lab/scheduled/
+          if-no-files-found: warn
+ -count=1 -v
           go list -m all > /tmp/xray-lab/modules.log
           go list -m -json all > /tmp/xray-lab/module-metadata.log
           gomobile init
