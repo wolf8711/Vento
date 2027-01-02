@@ -17,7 +17,15 @@ import (
 
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/adapter/certificate"
+	"github.com/sagernet/sing-box/adapter/endpoint"
+	"github.com/sagernet/sing-box/adapter/inbound"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	boxservice "github.com/sagernet/sing-box/adapter/service"
+	"github.com/sagernet/sing-box/dns"
+	"github.com/sagernet/sing-box/dns/transport/local"
+	"github.com/sagernet/sing-box/protocol/direct"
+	"github.com/sagernet/sing-box/protocol/group"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	"github.com/sagernet/sing/service/filemanager"
@@ -36,8 +44,16 @@ const ventoQADaemonConfig = `{
 func ventoQADaemonOptions(t *testing.T, parent context.Context) ServiceOptions {
 	t.Helper()
 	ctx := filemanager.WithDefault(parent, t.TempDir(), t.TempDir(), os.Getuid(), os.Getgid())
-	ctx = box.Context(ctx, include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry(),
-		include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
+	// The production include registry imports daemon through its API
+	// service. Inside daemon tests register the exact real components used
+	// by this config instead of introducing a test package import cycle.
+	out := outbound.NewRegistry()
+	direct.RegisterOutbound(out)
+	group.RegisterSelector(out)
+	dnsRegistry := dns.NewTransportRegistry()
+	local.RegisterTransport(dnsRegistry)
+	ctx = box.Context(ctx, inbound.NewRegistry(), out, endpoint.NewRegistry(),
+		dnsRegistry, boxservice.NewRegistry(), certificate.NewRegistry())
 	return ServiceOptions{Context: ctx, LogMaxLines: 32}
 }
 
