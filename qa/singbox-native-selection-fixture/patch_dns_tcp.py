@@ -9,6 +9,11 @@ def replace(old,new):
 replace('type TCPTransport struct {','type TCPTransport struct {\n\tventoQABinding adapter.VentoQADNSBinding')
 replace('return t.multiplexer.Exchange(ctx, message)','scopedCtx,lease,scoped,err:=t.ventoQABegin(ctx)\n\tif scoped { if err!=nil{return nil,err}; return t.ventoQAExchange(scopedCtx,lease,message) }; return t.multiplexer.Exchange(ctx,message)')
 replace('t.multiplexer.ExchangeAsync(ctx, message, callback)','scopedCtx,lease,scoped,err:=t.ventoQABegin(ctx)\n\tif scoped { if err!=nil{callback(nil,err);return}; if message==nil {callback(nil,lease.Finish(adapter.ErrVentoTestSelectionDenied));return}; copyMessage:=message.Copy(); go func(){response,err:=t.ventoQAExchange(scopedCtx,lease,copyMessage);callback(response,err)}();return }; t.multiplexer.ExchangeAsync(ctx,message,callback)')
+# DNS PackBuffer may allocate when the supplied length is the compressed
+# estimate: it requires the uncompressed size before packing. Preserve the
+# returned bytes (not the stale former backing store) and reject oversize.
+replace('buffer := buf.NewSize(3 + exMessage.Len())','exMessage.Compress = false\n\tuncompressedLen := exMessage.Len()\n\texMessage.Compress = true\n\tbuffer := buf.NewSize(3 + uncompressedLen)')
+replace('binary.BigEndian.PutUint16(lengthBuffer, uint16(len(rawMessage)))','if len(rawMessage) > 65535 { return E.New("DNS TCP message too large") }\n\tif len(rawMessage) > len(buffer.FreeBytes()) { return E.New("DNS TCP encoded message exceeds buffer") }\n\tcopy(buffer.FreeBytes(), rawMessage)\n\tbinary.BigEndian.PutUint16(lengthBuffer, uint16(len(rawMessage)))')
 p.write_text(s)
 p=Path('common/dialer/detour.go');s=p.read_text()
 replace('func (d *DetourDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {','''func (d *DetourDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {

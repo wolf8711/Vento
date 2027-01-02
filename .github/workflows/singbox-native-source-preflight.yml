@@ -57,6 +57,27 @@ jobs:
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           print('PINNED_GROUP_SOURCE_PREFLIGHT_PASS tests=4')
           PY
+          # Before patching the exact upstream writer, require an independently
+          # decoded compressed reply to reproduce the corruption, not merely
+          # any failed command. Plain DNS framing must still pass.
+          cp ../qa/singbox-native-selection-fixture/dns_wire_packing_test.go dns/transport/vento_qa_wire_packing_test.go
+          set +e
+          go test -count=1 -timeout 2m -json -run '^TestVentoQATCPDNSWirePacking$' ./dns/transport > ../qa-dns-wire-before.json
+          code=$?
+          set -e
+          cat ../qa-dns-wire-before.json
+          test "$code" -eq 1
+          python - <<'PYQA'
+          import json
+          entries=[json.loads(line) for line in open('../qa-dns-wire-before.json')]
+          prefix='TestVentoQATCPDNSWirePacking'
+          assert any(x.get('Test')==prefix+'/plain-query' and x['Action']=='pass' for x in entries)
+          for mode in ('compressed-reply','compressed-multi-reply'):
+            name=prefix+'/'+mode
+            assert any(x.get('Test')==name and x['Action']=='fail' for x in entries)
+            assert any(x.get('Test')==name and 'WIRE_PACKING_PAYLOAD_INVALID:' in x.get('Output','') for x in entries)
+          print('PINNED_DNS_WIRE_CORRUPTION_REPRODUCED compressed=2 plain_pass=1')
+          PYQA
       - name: Apply only the isolated QA hook and run exact group paths
         shell: bash
         env:
@@ -287,6 +308,16 @@ jobs:
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           print('PINNED_UNSCOPED_TCP_DNS_BASELINE_PASS tests=2')
           PYQA
+          go test -race -count=10 -timeout 3m -json -run '^TestVentoQATCPDNSWirePacking$' ./dns/transport | tee ../qa-dns-wire-after.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-wire-after.json')]
+          p='TestVentoQATCPDNSWirePacking'
+          assert collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)=={p:10,**{p+'/'+mode:10 for mode in ('plain-query','compressed-reply','compressed-multi-reply')}}
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_DNS_WIRE_PACKING_PASS' in x.get('Output','') for x in entries)==30
+          print('PINNED_DNS_WIRE_PACKING_QA_PASS tests=40')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -306,3 +337,5 @@ jobs:
             qa-dns-diff.txt
             qa-dns-tcp.json
             qa-dns-baseline.json
+            qa-dns-wire-before.json
+            qa-dns-wire-after.json
