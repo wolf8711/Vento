@@ -111,8 +111,11 @@ class VpnReleaseSmokeTest {
                             end = if (b == separator[end]) end + 1 else if (b == separator[0]) 1 else 0
                             if (end == separator.size) {
                                 Thread.sleep(25)
-                                output.write("HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                                // Mark the complete request before writing, then join
+                                // the endpoint to verify the response was actually sent.
                                 accepted.set(true)
+                                witnessStage.set("request_complete")
+                                output.write("HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
                                 output.flush()
                                 witnessStage.set("responded")
                                 return@use
@@ -125,7 +128,11 @@ class VpnReleaseSmokeTest {
             if (method != null) {
                 try {
                     assertTrue(VentoProbeSession.measureHttp(app, profile, method, localFixture = true) > 0)
-                    assertTrue(accepted.get())
+                    endpoint.join(2_000)
+                    assertTrue("Proxy witness must finish", !endpoint.isAlive)
+                    assertTrue("Exact request missing: ${witnessStage.get()} ${witnessError.get()}", accepted.get())
+                    assertEquals("responded", witnessStage.get())
+                    assertEquals("", witnessError.get())
                 } finally {
                     prefs.edit().clear().commit()
                     endpoint.join(1_000)
@@ -139,7 +146,13 @@ class VpnReleaseSmokeTest {
                 assertFalse("Failed VPN left desired=true", prefs.getBoolean(VentoVpnService.KEY_DESIRED, true))
                 val result = VentoProbeSession.test(runId, url = "http://192.0.2.1/generate_204", timeoutMillis = 6_000)
                 assertEquals("Native URLTest error", "", result.error)
+                // A native return can win scheduling against the Java peer's
+                // post-write state. Wait for the real peer, not arbitrary sleep.
+                endpoint.join(2_000)
+                assertTrue("Native witness must finish", !endpoint.isAlive)
                 assertTrue("No complete request reached local SOCKS; stage=${witnessStage.get()} error=${witnessError.get()} delay=${result.delayMillis}", accepted.get())
+                assertEquals("responded", witnessStage.get())
+                assertEquals("", witnessError.get())
                 assertTrue("Expected a positive measured latency", result.delayMillis > 0L)
             } finally {
                 VentoProbeSession.stop(runId)
@@ -536,20 +549,23 @@ class VpnReleaseSmokeTest {
         }
         revealSetting("Скорость на главной")
         fun setLiveTraffic(expected: Boolean) {
-            // Exercise the real checkable row via its accessibility action, not an
-            // arbitrary text center that may be clipped during a lazy-list transition.
+            // The real Material switch must expose a checked state and accept a
+            // physical tap inside its own visible control, not the wide text row.
             val label = "Скорость на главной"
             fun findSwitch(): androidx.test.uiautomator.UiObject2? {
-                // Android may expose the merged row as text, content description,
-                // or an ancestor of the text node. Require a real checkable node.
                 device.findObject(By.descContains(label).checkable(true))?.let { return it }
-                device.findObject(By.textContains(label).checkable(true))?.let { return it }
-                var node = device.findObject(By.text(label))
+                // Compose can expose the content description on a separate
+                // semantics child. Select only that exact checkable ancestor.
+                var node = device.findObject(By.desc(label))
                 repeat(4) {
                     if (node?.isCheckable == true) return node
                     node = node?.parent
                 }
-                return null
+                // If the label is represented separately from the control,
+                // look within the actual labelled row, never a global switch.
+                val row = device.findObject(By.text(label))?.parent ?: return null
+                val switches = row.findObjects(By.checkable(true))
+                return switches.singleOrNull()
             }
             val findDeadline = SystemClock.elapsedRealtime() + 8_000
             var switchNode = findSwitch()
@@ -564,7 +580,11 @@ class VpnReleaseSmokeTest {
             }
             assertTrue("Unexpected switch state before clicking", item.isChecked == !expected)
             assertEquals(!expected, layout.getBoolean("live_traffic", !expected))
-            item.click()
+            val bounds = item.visibleBounds
+            assertTrue("Exact switch visible inside viewport: $bounds",
+                bounds.width() > 0 && bounds.height() > 0 &&
+                    bounds.centerY() in 1 until device.displayHeight)
+            assertTrue("Tap actual switch at $bounds", device.click(bounds.centerX(), bounds.centerY()))
             val deadline = SystemClock.elapsedRealtime() + 5000
             while (layout.getBoolean("live_traffic", !expected) != expected &&
                 SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
