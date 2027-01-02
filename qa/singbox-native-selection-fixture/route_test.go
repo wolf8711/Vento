@@ -627,3 +627,54 @@ func TestVentoQAScopedRouterOptionalUDP(t *testing.T) {
 	}
 	fmt.Println("VENTO_QA_OPTIONAL_ROUTE_PASS udp_connected=1 udp_parallel_packet=1 udp_destination=1 exact_echo=3 retired=3 fallback=0")
 }
+
+// Direct PreMatch and DNS packet callbacks enter before normal Router
+// connection admission. The scoped fixture must not open these independent
+// paths. This is intentionally a fail-closed QA policy, not production DNS.
+func TestVentoQAScopedRouterPreMatchDispatch(t *testing.T) {
+	bg := context.Background()
+	scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{{Tag: "ordinary", Type: "socks"}})
+	defer scope.Retire()
+	ctx, cancel := context.WithCancel(scope.Context(bg))
+	defer cancel()
+	logger := log.NewNOPFactory().NewLogger("vento-qa-prematch")
+	router := &Router{ctx: ctx, logger: logger, rules: []adapter.Rule{&ventoQAEarlyRule{action: &R.RuleActionHijackDNS{}}}}
+	meta := adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:53"), Domain: "fixture.invalid"}
+	meta.Network = N.NetworkUDP
+	plainRouter := &Router{ctx: bg, logger: logger, rules: router.rules}
+	if got := plainRouter.PreMatch(meta, nil).Action; got != adapter.PreMatchHijackDNS {
+		t.Fatalf("ordinary DNS pre-match changed: %v", got)
+	}
+	for _, protocol := range []string{N.NetworkTCP, N.NetworkUDP} {
+		meta.Network = protocol
+		if got := router.PreMatch(meta, nil).Action; got != adapter.PreMatchContinue {
+			t.Fatalf("scoped %s selected fast path %v", protocol, got)
+		}
+	}
+	meta.Network = N.NetworkICMP
+	if got := router.PreMatch(meta, nil).Action; got != adapter.PreMatchDrop {
+		t.Fatalf("scoped ICMP selected unsupported path %v", got)
+	}
+	// Valid wire-format A query: example.test. Nil DNS/semaphore/writer
+	// are deliberate sentinels. An accidental real dispatch would panic.
+	query := []byte{0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 4, 't', 'e', 's', 't', 0, 0, 1, 0, 1}
+	meta.Network = N.NetworkUDP
+	router.HijackDNSPacket(bg, query, nil, meta)
+	router.HijackDNSPacket(ctx, query, nil, meta)
+	foreign := adapter.NewVentoTestScope([]adapter.VentoTestMember{{Tag: "ordinary", Type: "socks"}})
+	defer foreign.Retire()
+	router.HijackDNSPacket(foreign.Context(bg), query, nil, meta)
+	plainRouter.HijackDNSPacket(ctx, query, nil, meta)
+	cancel()
+	if got := router.PreMatch(meta, nil).Action; got != adapter.PreMatchDrop {
+		t.Fatalf("cancelled owner accepted: %v", got)
+	}
+	retiredRouter := &Router{ctx: scope.Context(bg), logger: logger}
+	scope.Retire()
+	if got := retiredRouter.PreMatch(meta, nil).Action; got != adapter.PreMatchDrop {
+		t.Fatalf("retired owner accepted: %v", got)
+	}
+	retiredRouter.HijackDNSPacket(bg, query, nil, meta)
+	t.Log("VENTO_QA_PREMATCH_PASS unscoped_hijack=1 scoped_continue=2 dropped=3 direct_dns_denied=5")
+}
