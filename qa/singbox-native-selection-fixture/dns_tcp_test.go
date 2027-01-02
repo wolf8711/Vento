@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -100,8 +101,19 @@ func (p *ventoQADNSPeer) serve(conn net.Conn) {
 	defer p.closed.Add(1)
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	q, e := ReadMessage(conn)
-	if e != nil {
+	var length [2]byte
+	if _, e := io.ReadFull(conn, length[:]); e != nil {
+		return
+	}
+	wireQuery := make([]byte, int(binary.BigEndian.Uint16(length[:])))
+	if _, e := io.ReadFull(conn, wireQuery); e != nil {
+		return
+	}
+	q := new(mDNS.Msg)
+	if e := q.Unpack(wireQuery); e != nil {
+		return
+	}
+	if q.Id != 500 || len(q.Question) != 1 || q.Question[0].Name != "same.fixture.invalid." || q.Question[0].Qtype != mDNS.TypeTXT {
 		return
 	}
 	p.queries.Add(1)
@@ -126,11 +138,23 @@ func (p *ventoQADNSPeer) serve(conn net.Conn) {
 		_, _ = conn.Write([]byte{0, 3, 1, 2, 3})
 		return
 	}
-	_ = WriteMessage(conn, r.Id, r)
+	// Independent standard DNS encoder: do not use the transport under
+	// test to generate its own peer's expected response. DNS TCP framing
+	// is a two-byte network-order length followed by the packed message.
+	wire, err := r.Pack()
+	if err != nil {
+		return
+	}
+	frame := make([]byte, 2+len(wire))
+	binary.BigEndian.PutUint16(frame, uint16(len(wire)))
+	copy(frame[2:], wire)
+	if _, err = conn.Write(frame); err != nil {
+		return
+	}
 	// A valid scoped exchange closes rather than leaving a pool socket. Count
 	// unsolicited second requests on the same connection as well as new opens.
 	for {
-		_, e = ReadMessage(conn)
+		_, e := ReadMessage(conn)
 		if e != nil {
 			return
 		}
@@ -366,6 +390,9 @@ func TestVentoQAScopedTCPDNSWrongResponse(t *testing.T) {
 			r, e := tr.Exchange(s.Context(context.Background()), ventoQADNSQuery())
 			if r != nil || e == nil {
 				t.Fatalf("wrong response accepted %v %v", r, e)
+			}
+			if mode != "malformed" && e.Error() != "vento QA: scoped DNS response mismatch" {
+				t.Fatalf("wrong response did not reach semantic validation: %v", e)
 			}
 			ventoQAWait(t, "wrong response connection closed", func() bool { return p.closed.Load() == 1 })
 			if p.queries.Load() != 1 || p.accepts.Load() != 1 || leaf.calls.Load() != 1 || m.defaults.Load() != 0 {
