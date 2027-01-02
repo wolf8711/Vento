@@ -1,0 +1,133 @@
+name: Disposable Vento scoped JNI and TUN QA
+on:
+  push:
+    branches: [qa/singbox-native-admission-source]
+    paths:
+      - 'qa/singbox-scoped-android-runtime/**'
+      - '.github/workflows/singbox-scoped-android-runtime-qa.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scope-tun:
+    name: Scoped libbox JNI actual TUN API ${{ matrix.api }}
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 33, 36]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VENTO_RUNTIME_SMOKE: 'true'
+      VENTO_NATIVE_PROVIDER_RUNTIME_FIXTURE: 'true'
+      FIXTURE_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: qa-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
+          path: android-source
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.13'
+      - uses: actions/download-artifact@v7
+        with:
+          name: vento-scoped-android-binding-qa-x86_64
+          run-id: 53290146512
+          github-token: ${{ github.token }}
+          path: core-evidence
+      - name: Verify exact binding and create isolated QA APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C android-source rev-parse HEAD)" = bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
+          (cd core-evidence && sha256sum --check SHA256SUMS)
+          grep -Fx 'VENTO_SCOPED_QA_ANDROID_BINDING_PASS abi=x86_64 variants=2' core-evidence/binding-result.txt
+          echo 'f281299101edd86e1e21481960510e7f0e533fefd22990fdc53ddbbc6bf80289  core-evidence/libbox.aar' | sha256sum -c -
+          mkdir -p android-source/app/libs
+          cp core-evidence/libbox.aar android-source/app/libs/libbox-1.14.7-lx.48.aar
+          python qa-source/qa/singbox-scoped-android-runtime/prepare.py android-source
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$FIXTURE_API;default;x86_64"
+          "$manager" --install platform-tools emulator "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-scoped-runtime-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name scoped-runtime --package "$image" --path "$ANDROID_AVD_HOME/scoped-runtime.avd"
+          cd android-source
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+          bash .github/fixtures/native-provider-source-runtime/admin/build.sh
+      - name: Actual JNI scope, Android VPN lockdown, and independent TLS witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/scoped-runtime-evidence"
+          mkdir -p "$fix"
+          fixtures="$PWD/qa-source/qa/singbox-scoped-android-runtime"
+          export ANDROID_SERIAL=emulator-5580
+          ep=""
+          hp=""
+          cleanup() {
+            timeout 15 adb logcat -d > "$fix/logcat.txt" 2>&1 || true
+            timeout 10 adb emu kill || true
+            if [[ -n "$ep" ]]; then kill "$ep" 2>/dev/null || true; fi
+            if [[ -n "$hp" ]]; then kill "$hp" 2>/dev/null || true; fi
+            rm -f "$fix/key.pem"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
+          CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
+          python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
+          hp=$!
+          for i in {1..50}; do kill -0 "$hp"; if grep -Fxq READY "$fix/peer.log"; then break; fi; sleep 0.1; done
+          grep -Fx READY "$fix/peer.log"
+          emulator -avd scoped-runtime -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$fix/emulator.log" 2>&1 &
+          ep=$!
+          timeout 240 adb wait-for-device
+          for i in {1..100}; do
+            kill -0 "$ep" "$hp"
+            if [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          cd android-source
+          sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk > "$fix/apk-sha256.txt"
+          timeout 120 adb install -t app/build/outputs/apk/release/*.apk
+          timeout 120 adb install -t app/build/outputs/apk/androidTest/release/*.apk
+          timeout 120 adb install -t .github/fixtures/native-provider-source-runtime/admin/admin.apk
+          adb shell dpm set-device-owner --user 0 com.vento.fixture.admin/.FixtureAdmin | tee "$fix/device-owner.txt"
+          adb shell am instrument -w -r -e mode READ com.vento.fixture.admin/.AdminInstrumentation | tee "$fix/owner-readback.txt"
+          grep -F 'owner=true' "$fix/owner-readback.txt"
+          adb logcat -c
+          timeout 120 adb shell am instrument -w -r -e class com.vento.vpn.platform.ScopedBindingRuntimeFixtureTest -e fixture isolated-disposable -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          adb logcat -d -s ScopedBindingFixture:I > "$fix/fixture-log.txt"
+          grep -F 'OK (1 test)' "$fix/instrument.txt"
+          python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scoped-android-tun-api${{ matrix.api }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/scoped-runtime-evidence/*.jsonl
+            ${{ runner.temp }}/scoped-runtime-evidence/*.txt
+            ${{ runner.temp }}/scoped-runtime-evidence/*.log
+          if-no-files-found: warn
