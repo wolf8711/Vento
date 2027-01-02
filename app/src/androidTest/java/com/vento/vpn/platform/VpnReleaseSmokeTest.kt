@@ -69,11 +69,14 @@ class VpnReleaseSmokeTest {
         prefs.edit().putString(VentoVpnService.KEY_STATE, VentoVpnService.STATUS_FAILED)
             .putBoolean(VentoVpnService.KEY_DESIRED, true).commit()
         val accepted = AtomicBoolean(false)
+        val witnessStage = java.util.concurrent.atomic.AtomicReference("waiting")
+        val witnessError = java.util.concurrent.atomic.AtomicReference("")
         ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 12_000
             val endpoint = Thread {
                 runCatching {
                     listener.accept().use { socket ->
+                        witnessStage.set("accepted")
                         socket.soTimeout = 6_000
                         val input = DataInputStream(socket.getInputStream())
                         val output = socket.getOutputStream()
@@ -81,6 +84,7 @@ class VpnReleaseSmokeTest {
                         val methods = ByteArray(input.readUnsignedByte())
                         input.readFully(methods)
                         output.write(byteArrayOf(5, 0)); output.flush()
+                        witnessStage.set("negotiated")
                         check(input.readUnsignedByte() == 5)
                         check(input.readUnsignedByte() == 1)
                         input.readUnsignedByte() // RSV
@@ -92,6 +96,7 @@ class VpnReleaseSmokeTest {
                         }
                         input.readFully(ByteArray(addressLength + 2))
                         output.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0)); output.flush()
+                        witnessStage.set("connected")
                         // The reserved documentation IP is only a target inside the local
                         // SOCKS handshake; no outside network is contacted.
                         if (method != null) {
@@ -109,11 +114,12 @@ class VpnReleaseSmokeTest {
                                 output.write("HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
                                 accepted.set(true)
                                 output.flush()
+                                witnessStage.set("responded")
                                 return@use
                             }
                         }
                     }
-                }
+                }.onFailure { witnessError.set(it.javaClass.simpleName) }
             }.apply { isDaemon = true; start() }
             val profile = SimpleProxyProfile("socks", "127.0.0.1", listener.localPort, "CI URLTest")
             if (method != null) {
@@ -133,7 +139,7 @@ class VpnReleaseSmokeTest {
                 assertFalse("Failed VPN left desired=true", prefs.getBoolean(VentoVpnService.KEY_DESIRED, true))
                 val result = VentoProbeSession.test(runId, url = "http://192.0.2.1/generate_204", timeoutMillis = 6_000)
                 assertEquals("Native URLTest error", "", result.error)
-                assertTrue("No request reached the local SOCKS endpoint", accepted.get())
+                assertTrue("No complete request reached local SOCKS; stage=${witnessStage.get()} error=${witnessError.get()} delay=${result.delayMillis}", accepted.get())
                 assertTrue("Expected a positive measured latency", result.delayMillis > 0L)
             } finally {
                 VentoProbeSession.stop(runId)
@@ -532,10 +538,31 @@ class VpnReleaseSmokeTest {
         fun setLiveTraffic(expected: Boolean) {
             // Exercise the real checkable row via its accessibility action, not an
             // arbitrary text center that may be clipped during a lazy-list transition.
-            val selector = By.desc("Скорость на главной").checkable(true)
-            val item = device.wait(Until.findObject(selector), 8_000)
-            assertNotNull("Missing checkable live-traffic switch", item)
-            assertTrue("Unexpected switch state before clicking", item!!.isChecked == !expected)
+            val label = "Скорость на главной"
+            fun findSwitch(): androidx.test.uiautomator.UiObject2? {
+                // Android may expose the merged row as text, content description,
+                // or an ancestor of the text node. Require a real checkable node.
+                device.findObject(By.descContains(label).checkable(true))?.let { return it }
+                device.findObject(By.textContains(label).checkable(true))?.let { return it }
+                var node = device.findObject(By.text(label))
+                repeat(4) {
+                    if (node?.isCheckable == true) return node
+                    node = node?.parent
+                }
+                return null
+            }
+            val findDeadline = SystemClock.elapsedRealtime() + 8_000
+            var switchNode = findSwitch()
+            while (switchNode == null && SystemClock.elapsedRealtime() < findDeadline) {
+                SystemClock.sleep(100)
+                switchNode = findSwitch()
+            }
+            val item = switchNode ?: run {
+                val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+                fail("Missing checkable live-traffic switch; " + hierarchy.toString("UTF-8").take(22000))
+                error("unreachable")
+            }
+            assertTrue("Unexpected switch state before clicking", item.isChecked == !expected)
             assertEquals(!expected, layout.getBoolean("live_traffic", !expected))
             item.click()
             val deadline = SystemClock.elapsedRealtime() + 5000
@@ -545,8 +572,10 @@ class VpnReleaseSmokeTest {
                 val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
                 fail("Live-traffic switch did not persist $expected; " + hierarchy.toString("UTF-8").take(15000))
             }
-            assertTrue("Switch must expose the new checked state",
-                device.wait(Until.hasObject(By.desc("Скорость на главной").checked(expected)), 5000))
+            val checkDeadline = SystemClock.elapsedRealtime() + 5000
+            while (findSwitch()?.isChecked != expected && SystemClock.elapsedRealtime() < checkDeadline)
+                SystemClock.sleep(100)
+            assertEquals("Switch must expose the new checked state", expected, findSwitch()?.isChecked)
         }
         setLiveTraffic(false)
         setLiveTraffic(true)
