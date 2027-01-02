@@ -511,6 +511,33 @@ jobs:
           assert sum('VENTO_QA_HIJACK_CANCEL_PASS' in x.get('Output','') for x in entries)==20
           print('PINNED_ORDINARY_HIJACK_QA_PASS tests=40')
           PYQA
+      - name: Verify actual scoped DNS router through owned UDP writer
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          cp ../qa/singbox-native-selection-fixture/dns_scoped_hijack.go route/vento_qa_dns_scoped_hijack.go
+          cp ../qa/singbox-native-selection-fixture/dns_scoped_hijack_test.go route/vento_qa_dns_scoped_hijack_test.go
+          python ../qa/singbox-native-selection-fixture/patch_dns_scoped_hijack.py
+          sha256sum route/vento_qa_dns_scoped_hijack.go route/vento_qa_dns_scoped_hijack_test.go ../qa/singbox-native-selection-fixture/patch_dns_scoped_hijack.py | tee ../qa-dns-scoped-hijack-hashes.txt
+          git diff -- route/dns.go > ../qa-dns-scoped-hijack-diff.txt
+          go test -race -count=10 -timeout 5m -json -run '^TestVentoQAScopedHijack' ./route | tee ../qa-dns-scoped-hijack.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-dns-scoped-hijack.json')]
+          p='TestVentoQAScopedHijack'
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          expected={p+n:10 for n in ('ExactPeer','RetireBeforeWrite','WriterJoin')}
+          expected.update({p+'RetireBeforeWrite/'+mode:10 for mode in ('caller','owner','scope','grant')})
+          assert counts==expected,counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          for key,n in [('EXACT',10),('RETIRED',40),('WRITER_JOIN',10)]:
+            assert sum(f'VENTO_QA_SCOPED_HIJACK_{key}_PASS' in x.get('Output','') for x in entries)==n,(key,n)
+          print('PINNED_SCOPED_HIJACK_QA_PASS tests=70')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -552,3 +579,6 @@ jobs:
             qa-dns-hijack-before.json
             qa-dns-hijack-diff.txt
             qa-dns-hijack-after.json
+            qa-dns-scoped-hijack-hashes.txt
+            qa-dns-scoped-hijack-diff.txt
+            qa-dns-scoped-hijack.json
