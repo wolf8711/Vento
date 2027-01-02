@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,14 +79,27 @@ type ventoQAUDPPeer struct {
 
 func newVentoQAUDPPeer(t *testing.T, label, mode string) *ventoQAUDPPeer {
 	t.Helper()
-	u, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if e != nil {
-		t.Fatal(e)
+	// TCP and UDP have independent ephemeral port spaces. Reserve both before
+	// starting either fixture; only a bind collision can retry a fresh pair.
+	var u *net.UDPConn
+	var tcp net.Listener
+	var e error
+	for attempt := 0; attempt < 32; attempt++ {
+		u, e = net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		tcp, e = net.Listen("tcp4", u.LocalAddr().String())
+		if e == nil {
+			break
+		}
+		_ = u.Close()
+		if !errors.Is(e, syscall.EADDRINUSE) {
+			t.Fatal(e)
+		}
 	}
-	tcp, e := net.Listen("tcp4", u.LocalAddr().String())
-	if e != nil {
-		u.Close()
-		t.Fatal(e)
+	if e != nil || tcp == nil {
+		t.Fatalf("cannot reserve paired UDP/TCP fixture: %v", e)
 	}
 	p := &ventoQAUDPPeer{udp: u, tcp: tcp, endpoint: M.ParseSocksaddr(u.LocalAddr().String()), seen: make(chan struct{}, 8)}
 	p.wg.Add(2)
