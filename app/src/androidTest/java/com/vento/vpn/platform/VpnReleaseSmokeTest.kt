@@ -530,12 +530,23 @@ class VpnReleaseSmokeTest {
         }
         revealSetting("Скорость на главной")
         fun setLiveTraffic(expected: Boolean) {
-            // Wait for the persisted state rather than reading a Compose callback mid-frame.
-            clickText("Скорость на главной")
+            // Exercise the real checkable row via its accessibility action, not an
+            // arbitrary text center that may be clipped during a lazy-list transition.
+            val selector = By.desc("Скорость на главной").checkable(true)
+            val item = device.wait(Until.findObject(selector), 8_000)
+            assertNotNull("Missing checkable live-traffic switch", item)
+            assertTrue("Unexpected switch state before clicking", item!!.isChecked == !expected)
+            assertEquals(!expected, layout.getBoolean("live_traffic", !expected))
+            item.click()
             val deadline = SystemClock.elapsedRealtime() + 5000
             while (layout.getBoolean("live_traffic", !expected) != expected &&
                 SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
-            assertEquals(expected, layout.getBoolean("live_traffic", !expected))
+            if (layout.getBoolean("live_traffic", !expected) != expected) {
+                val hierarchy = java.io.ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+                fail("Live-traffic switch did not persist $expected; " + hierarchy.toString("UTF-8").take(15000))
+            }
+            assertTrue("Switch must expose the new checked state",
+                device.wait(Until.hasObject(By.desc("Скорость на главной").checked(expected)), 5000))
         }
         setLiveTraffic(false)
         setLiveTraffic(true)
