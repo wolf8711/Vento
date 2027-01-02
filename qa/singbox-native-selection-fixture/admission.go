@@ -2,12 +2,17 @@ package adapter
 
 // Vento QA experiment only. This file is copied into a disposable pinned
 // upstream checkout by CI. It is not part of the production native library.
-// The scope guards a synchronous group resolution, not the complete routing
-// lifecycle. In-flight dials, connection revocation, DNS, detours and static
-// route admission are intentionally not implemented or certified here.
+// This fixture guards group resolution and actual group leaf opens, cancels
+// pending opens and closes registered fixture sockets. It does NOT certify
+// production protocol optional interfaces, router/static/DNS/detour admission,
+// underlying handshake traffic or cancellation behavior of real protocols.
 import (
 	"context"
 	"errors"
+	M "github.com/sagernet/sing/common/metadata"
+	"io"
+	"net"
+	"sync"
 	"sync/atomic"
 )
 
@@ -22,6 +27,10 @@ type VentoTestMember struct {
 type VentoTestScope struct {
 	paths   [][]VentoTestMember
 	retired atomic.Bool
+	mu      sync.Mutex
+	stop    context.Context
+	cancel  context.CancelFunc
+	active  map[*ventoQAOpened]struct{}
 }
 
 type ventoTestScopeKey struct{}
@@ -31,7 +40,8 @@ type ventoTestSelection struct {
 }
 
 func NewVentoTestScope(paths ...[]VentoTestMember) *VentoTestScope {
-	s := &VentoTestScope{}
+	stop, cancel := context.WithCancel(context.Background())
+	s := &VentoTestScope{stop: stop, cancel: cancel, active: make(map[*ventoQAOpened]struct{})}
 	for _, p := range paths {
 		s.paths = append(s.paths, append([]VentoTestMember(nil), p...))
 	}
@@ -42,7 +52,19 @@ func (s *VentoTestScope) Context(ctx context.Context) context.Context {
 	return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: s})
 }
 
-func (s *VentoTestScope) Retire() { s.retired.Store(true) }
+func (s *VentoTestScope) Retire() {
+	s.mu.Lock()
+	s.retired.Store(true)
+	s.cancel()
+	active := make([]*ventoQAOpened, 0, len(s.active))
+	for c := range s.active {
+		active = append(active, c)
+	}
+	s.mu.Unlock()
+	for _, c := range active {
+		_ = c.close()
+	}
+}
 
 func ResolveChainLeaf(ctx context.Context, picked Outbound) (context.Context, Outbound, error) {
 	resolvedCtx, leaf, err := resolveChainLeafOriginalVentoQA(ctx, picked)
@@ -74,4 +96,135 @@ func ResolveChainLeaf(ctx context.Context, picked Outbound) (context.Context, Ou
 		}
 	}
 	return ctx, nil, ErrVentoTestSelectionDenied
+}
+
+// QA fixture wrappers deliberately expose only net.Conn / net.PacketConn.
+// They must not be used in a production build: native extended bufio interfaces
+// and real protocol early handshakes need separate compatible lifecycle hooks.
+type ventoQAOpened struct {
+	scope  *VentoTestScope
+	conn   io.Closer
+	cancel func()
+	once   sync.Once
+	err    error
+}
+
+func (c *ventoQAOpened) close() error {
+	c.once.Do(func() {
+		c.cancel()
+		c.err = c.conn.Close()
+		c.scope.mu.Lock()
+		delete(c.scope.active, c)
+		c.scope.mu.Unlock()
+	})
+	return c.err
+}
+
+type ventoQATCP struct {
+	net.Conn
+	owner *ventoQAOpened
+}
+
+func (c *ventoQATCP) Close() error { return c.owner.close() }
+
+type ventoQAUDP struct {
+	net.PacketConn
+	owner *ventoQAOpened
+}
+
+func (c *ventoQAUDP) Close() error { return c.owner.close() }
+
+func ventoQAOpenScope(ctx context.Context, leaf Outbound) (*VentoTestScope, bool, error) {
+	bound, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if !ok {
+		return nil, false, nil
+	}
+	if bound.scope.retired.Load() || ctx.Err() != nil || leaf == nil || len(bound.path) == 0 {
+		return nil, false, ErrVentoTestSelectionDenied
+	}
+	last := bound.path[len(bound.path)-1]
+	if last.Tag != leaf.Tag() || last.Type != leaf.Type() {
+		return nil, false, ErrVentoTestSelectionDenied
+	}
+	_, group := leaf.(OutboundGroup)
+	return bound.scope, group, nil
+}
+func (s *VentoTestScope) openContext(parent context.Context) (context.Context, func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.retired.Load() || parent.Err() != nil {
+		return nil, nil, ErrVentoTestSelectionDenied
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(s.stop, cancel)
+	return ctx, func() { stop(); cancel() }, nil
+}
+func (s *VentoTestScope) publish(ctx context.Context, conn io.Closer, cancel func()) (*ventoQAOpened, error) {
+	if conn == nil {
+		cancel()
+		return nil, ErrVentoTestSelectionDenied
+	}
+	s.mu.Lock()
+	if s.retired.Load() || ctx.Err() != nil {
+		s.mu.Unlock()
+		cancel()
+		_ = conn.Close()
+		return nil, ErrVentoTestSelectionDenied
+	}
+	owner := &ventoQAOpened{scope: s, conn: conn, cancel: cancel}
+	s.active[owner] = struct{}{}
+	s.mu.Unlock()
+	return owner, nil
+}
+func VentoQADial(ctx context.Context, leaf Outbound, network string, destination M.Socksaddr) (net.Conn, error) {
+	s, group, err := ventoQAOpenScope(ctx, leaf)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || group {
+		return leaf.DialContext(ctx, network, destination)
+	}
+	open, cancel, err := s.openContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := leaf.DialContext(open, network, destination)
+	if err != nil {
+		cancel()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, err
+	}
+	owner, err := s.publish(open, conn, cancel)
+	if err != nil {
+		return nil, err
+	}
+	return &ventoQATCP{Conn: conn, owner: owner}, nil
+}
+func VentoQAListenPacket(ctx context.Context, leaf Outbound, destination M.Socksaddr) (net.PacketConn, error) {
+	s, group, err := ventoQAOpenScope(ctx, leaf)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || group {
+		return leaf.ListenPacket(ctx, destination)
+	}
+	open, cancel, err := s.openContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := leaf.ListenPacket(open, destination)
+	if err != nil {
+		cancel()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, err
+	}
+	owner, err := s.publish(open, conn, cancel)
+	if err != nil {
+		return nil, err
+	}
+	return &ventoQAUDP{PacketConn: conn, owner: owner}, nil
 }

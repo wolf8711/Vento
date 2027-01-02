@@ -234,3 +234,131 @@ func TestVentoQAScopedOrderedRetry(t *testing.T) {
 	assertOrdered(t, g, a)
 	fmt.Println("VENTO_QA_SELECTION_PASS ordered_retry allowed=1 denied_calls=0 retired_calls=0")
 }
+
+type ventoQALateNode struct {
+	ventoQANode
+	entered   chan struct{}
+	cancelled chan struct{}
+	release   chan struct{}
+	peer      net.Conn
+}
+
+func (n *ventoQALateNode) DialContext(ctx context.Context, network string, d M.Socksaddr) (net.Conn, error) {
+	n.tcp.Add(1)
+	close(n.entered)
+	<-ctx.Done()
+	close(n.cancelled)
+	<-n.release
+	conn, peer := net.Pipe()
+	n.peer = peer
+	return conn, nil // deliberate non-cooperative success after cancellation
+}
+func TestVentoQAScopedActualOpenRetirement(t *testing.T) {
+	a := &ventoQANode{tag: "a", typ: "socks"}
+	b := &ventoQANode{tag: "b", typ: "socks"}
+	selector := ventoQASelector("root", a)
+	scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(a)})
+	sibling := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(a)})
+	ctx := scope.Context(context.Background())
+
+	// Resolution was valid, but the exact object at the actual open differs.
+	admitted, resolved, err := adapter.ResolveChainLeaf(ctx, a)
+	if err != nil || resolved != a {
+		t.Fatal("resolve", err)
+	}
+	if c, err := adapter.VentoQADial(admitted, b, N.NetworkTCP, M.Socksaddr{}); !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("mismatched leaf dial %v", err)
+	}
+	if p, err := adapter.VentoQAListenPacket(admitted, b, M.Socksaddr{}); !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+		if p != nil {
+			p.Close()
+		}
+		t.Fatalf("mismatched packet leaf %v", err)
+	}
+	tcp, err := selector.DialContext(ctx, N.NetworkTCP, M.Socksaddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	udp, err := selector.ListenPacket(ctx, M.Socksaddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	independent, err := selector.DialContext(sibling.Context(context.Background()), N.NetworkTCP, M.Socksaddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer independent.Close()
+	scope.Retire()
+	if _, err = tcp.Write([]byte("NO42")); err == nil {
+		t.Fatal("retired TCP remained usable")
+	}
+	if _, err = udp.WriteTo([]byte("NO"), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}); err == nil {
+		t.Fatal("retired UDP remained usable")
+	}
+	if c, err := adapter.VentoQADial(admitted, a, N.NetworkTCP, M.Socksaddr{}); !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+		if c != nil {
+			c.Close()
+		}
+		t.Fatalf("resolved before retirement, actual open %v", err)
+	}
+	_ = independent.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err = independent.Write([]byte("QA42")); err != nil {
+		t.Fatal("sibling stopped", err)
+	}
+	buf := make([]byte, 4)
+	if _, err = io.ReadFull(independent, buf); err != nil || string(buf) != "QA42" {
+		t.Fatal("sibling did not echo", err)
+	}
+	if b.tcp.Load()+b.udp.Load() != 0 || a.tcp.Load() != 2 || a.udp.Load() != 1 {
+		t.Fatal("unexpected leaf calls")
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS actual_open stale_denied=1 mismatch_denied=2 active_tcp_udp_closed=2 sibling_echo=1")
+}
+func TestVentoQAScopedLateDial(t *testing.T) {
+	late := &ventoQALateNode{ventoQANode: ventoQANode{tag: "late", typ: "socks"}, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
+	s := ventoQASelector("root", late)
+	scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(late)})
+	ctx := scope.Context(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		c, e := s.DialContext(ctx, N.NetworkTCP, M.Socksaddr{})
+		if c != nil {
+			c.Close()
+		}
+		done <- e
+	}()
+	wait := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("witness timeout")
+		}
+	}
+	wait(late.entered)
+	scope.Retire()
+	wait(late.cancelled)
+	close(late.release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+			t.Fatalf("late result %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late result hung")
+	}
+	if late.peer == nil {
+		t.Fatal("late fixture did not produce socket")
+	}
+	defer late.peer.Close()
+	_ = late.peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if n, e := late.peer.Read(make([]byte, 1)); n != 0 || e != io.EOF {
+		t.Fatalf("late socket not closed: %d %v", n, e)
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS pending_cancel=1 late_result_closed=1 payload=0")
+}
