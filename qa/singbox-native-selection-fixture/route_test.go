@@ -1,0 +1,194 @@
+package route
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/urltest"
+	"github.com/sagernet/sing-box/log"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/service"
+)
+
+type ventoQARouteLeaf struct {
+	resolveNode
+	typ, address string
+	calls        atomic.Int32
+}
+
+func (o *ventoQARouteLeaf) Type() string { return o.typ }
+func (o *ventoQARouteLeaf) DialContext(ctx context.Context, network string, _ M.Socksaddr) (net.Conn, error) {
+	o.calls.Add(1)
+	return (&net.Dialer{}).DialContext(ctx, network, o.address)
+}
+func (o *ventoQARouteLeaf) ListenPacket(ctx context.Context, _ M.Socksaddr) (net.PacketConn, error) {
+	o.calls.Add(1)
+	return (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
+}
+
+type ventoQARouteSelector struct{ resolveGroup }
+
+func (o *ventoQARouteSelector) Type() string { return "selector" }
+
+type ventoQARouteManager struct {
+	adapter.OutboundManager
+	leaf adapter.Outbound
+}
+
+func (m *ventoQARouteManager) Default() adapter.Outbound { return m.leaf }
+func ventoQARouteMember(o adapter.Outbound, direct bool) adapter.VentoTestMember {
+	return adapter.VentoTestMember{Tag: o.Tag(), Type: o.Type(), AllowDirect: direct}
+}
+
+// Actual pinned router -> static selector resolution -> ConnectionManager ->
+// independent local HTTP witness. The router has no external rules or DNS.
+func TestVentoQAScopedRouterStaticTCP(t *testing.T) {
+	var hits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.WriteHeader(204) }))
+	defer origin.Close()
+	for _, mode := range []string{"wrong-path", "implicit-direct", "retired", "allowed", "explicit-direct", "unscoped"} {
+		typ := "socks"
+		if mode == "implicit-direct" || mode == "explicit-direct" {
+			typ = "direct"
+		}
+		leaf := &ventoQARouteLeaf{resolveNode: resolveNode{tag: "leaf"}, typ: typ, address: origin.Listener.Addr().String()}
+		selector := &ventoQARouteSelector{resolveGroup{resolveNode{tag: "selector"}, leaf}}
+		path := []adapter.VentoTestMember{ventoQARouteMember(selector, false), ventoQARouteMember(leaf, mode == "explicit-direct")}
+		if mode == "wrong-path" {
+			path[0].Tag = "different"
+		}
+		scope := adapter.NewVentoTestScope(path)
+		if mode == "retired" {
+			scope.Retire()
+		}
+		bg := context.Background()
+		ctx := scope.Context(bg)
+		if mode == "unscoped" {
+			ctx = bg
+		}
+		logger := log.NewNOPFactory().NewLogger("vento-qa")
+		manager := NewConnectionManager(service.ContextWithPtr(bg, urltest.NewHistoryStorage()), logger)
+		router := &Router{ctx: bg, logger: logger, outbound: &ventoQARouteManager{leaf: selector}, connection: manager}
+		client, server := net.Pipe()
+		_ = client.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = server.SetDeadline(time.Now().Add(2 * time.Second))
+		finish := make(chan error, 1)
+		baseline := hits.Load()
+		go func() {
+			router.RouteConnectionEx(ctx, server, adapter.InboundContext{Destination: M.ParseSocksaddr("fixture.invalid:443"), Domain: "fixture.invalid"}, N.OnceClose(func(err error) { finish <- err }))
+		}()
+		allow := mode == "allowed" || mode == "explicit-direct" || mode == "unscoped"
+		_, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: fixture.invalid\r\nConnection: keep-alive\r\n\r\n")
+		if !allow {
+			select {
+			case e := <-finish:
+				if !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
+					t.Fatalf("%s wrong result %v", mode, e)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s completion timeout", mode)
+			}
+			if leaf.calls.Load() != 0 || hits.Load() != baseline {
+				t.Fatalf("%s denied route opened", mode)
+			}
+		} else {
+			if err != nil {
+				t.Fatalf("%s client request %v", mode, err)
+			}
+			resp, e := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: "GET"})
+			if e != nil {
+				t.Fatalf("%s response %v", mode, e)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 204 || leaf.calls.Load() != 1 || hits.Load() != baseline+1 {
+				t.Fatalf("%s wrong witness", mode)
+			}
+			if mode != "unscoped" {
+				scope.Retire()
+				select {
+				case <-finish:
+				case <-time.After(2 * time.Second):
+					t.Fatalf("%s retired route did not terminate", mode)
+				}
+			}
+		}
+		client.Close()
+		server.Close()
+		scope.Retire()
+		manager.CloseAll()
+	}
+	fmt.Println("VENTO_QA_ROUTE_PASS static_tcp allowed_http204=3 denied_before_dial=3 retired_closed=2 unscoped_control=1")
+}
+
+// Static UDP handoff with the real resolver, scoped wrapper and localhost
+// socket. Not a complete router packet-flow test; that needs separate fixtures.
+func TestVentoQAScopedRouterUDPChain(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		leaf := &ventoQARouteLeaf{resolveNode: resolveNode{tag: "udp-leaf"}, typ: "socks"}
+		selector := &ventoQARouteSelector{resolveGroup{resolveNode{tag: "udp-selector"}, leaf}}
+		path := []adapter.VentoTestMember{ventoQARouteMember(selector, false), ventoQARouteMember(leaf, false)}
+		if !allow {
+			path[1].Tag = "no"
+		}
+		scope := adapter.NewVentoTestScope(path)
+		chain, err := resolveOutboundLx(selector, N.NetworkUDP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, selected, err := adapter.VentoQABindRoute(scope.Context(context.Background()), chain)
+		if !allow {
+			if !errors.Is(err, adapter.ErrVentoTestSelectionDenied) || selected != nil || leaf.calls.Load() != 0 {
+				t.Fatal("wrong denied handoff", err)
+			}
+			scope.Retire()
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := selected.ListenPacket(ctx, M.ParseSocksaddr("fixture.invalid:443"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			c.Close()
+			t.Fatal(err)
+		}
+		_ = peer.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err = c.WriteTo([]byte("QA-UP"), peer.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		b := make([]byte, 16)
+		n, from, err := peer.ReadFrom(b)
+		if err != nil || string(b[:n]) != "QA-UP" {
+			t.Fatal("wrong UDP peer witness", err)
+		}
+		if _, err = peer.WriteTo([]byte("QA-DOWN"), from); err != nil {
+			t.Fatal(err)
+		}
+		n, _, err = c.ReadFrom(b)
+		if err != nil || string(b[:n]) != "QA-DOWN" || leaf.calls.Load() != 1 {
+			t.Fatal("wrong UDP client witness", err)
+		}
+		scope.Retire()
+		if _, err = c.WriteTo([]byte("NO"), peer.LocalAddr()); err == nil {
+			t.Fatal("retired UDP still usable")
+		}
+		c.Close()
+		peer.Close()
+	}
+	fmt.Println("VENTO_QA_ROUTE_PASS static_udp_chain denied_before_open=1 actual_echo=1 retired_closed=1")
+}

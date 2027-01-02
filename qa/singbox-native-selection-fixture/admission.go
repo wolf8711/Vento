@@ -228,3 +228,63 @@ func VentoQAListenPacket(ctx context.Context, leaf Outbound, destination M.Socks
 	}
 	return &ventoQAUDP{PacketConn: conn, owner: owner}, nil
 }
+
+// QA-only router handoff. A static selector is flattened by the pinned route
+// resolver, while a per-connection group remains the terminal element of the
+// chain. Bind the exact chain before the ConnectionManager sees any dialer.
+// Scoped custom connection handlers are intentionally unsupported here.
+func VentoQABindRoute(ctx context.Context, chain []Outbound) (context.Context, Outbound, error) {
+	if len(chain) == 0 {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	leaf := chain[len(chain)-1]
+	bound, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	if !ok {
+		return ctx, leaf, nil
+	}
+	if ctx.Err() != nil || bound.scope.retired.Load() || len(bound.path) != 0 || leaf == nil {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	if _, ok := leaf.(ConnectionHandler); ok {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	if _, ok := leaf.(PacketConnectionHandler); ok {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	path := make([]VentoTestMember, 0, len(chain))
+	for _, member := range chain {
+		if member == nil {
+			return ctx, nil, ErrVentoTestSelectionDenied
+		}
+		path = append(path, VentoTestMember{Tag: member.Tag(), Type: member.Type()})
+	}
+	_, group := leaf.(OutboundGroup)
+	for _, allowed := range bound.scope.paths {
+		if len(allowed) < len(path) || (group && len(allowed) == len(path)) || (!group && len(allowed) != len(path)) {
+			continue
+		}
+		matches := true
+		for i, member := range path {
+			if member.Tag != allowed[i].Tag || member.Type != allowed[i].Type || (member.Type == "direct" && !allowed[i].AllowDirect) {
+				matches = false
+				break
+			}
+		}
+		if matches && !bound.scope.retired.Load() {
+			return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), &ventoQARouteOutbound{Outbound: leaf}, nil
+		}
+	}
+	return ctx, nil, ErrVentoTestSelectionDenied
+}
+
+// This wrapper is for isolated loopback fixtures, not a production substitute
+// for parallel network dialers, extended interfaces or custom handlers.
+// It intentionally calls the same actual-open scope guard used by groups.
+type ventoQARouteOutbound struct{ Outbound }
+
+func (o *ventoQARouteOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	return VentoQADial(ctx, o.Outbound, network, destination)
+}
+func (o *ventoQARouteOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
+	return VentoQAListenPacket(ctx, o.Outbound, destination)
+}

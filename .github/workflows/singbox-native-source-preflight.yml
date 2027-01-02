@@ -110,10 +110,30 @@ jobs:
           assert total==8
           print('exact group opens patched in disposable QA checkout:',total)
           PYQA
+          # Isolated router handoff QA; scope the selected chain before either
+          # connection manager call. Early DNS/inbound-detour branches are not
+          # certified by this fixture and remain outside its claimed coverage.
+          test "$(git hash-object route/route.go)" = '72531c342ef581e21dc8e0b91a92cdae795cc385'
+          test "$(git hash-object route/group_resolve_lx.go)" = '4d4922f54bbd06121325d24edb63984e266e19b1'
+          test "$(git hash-object route/group_resolve_lx_test.go)" = '850484ca73f8df4fb50181d4d5bc840dd91f8390'
+          python - <<'PYQA'
+          from pathlib import Path
+          p=Path('route/route.go'); s=p.read_text()
+          for network,release in [('TCP','buf.ReleaseMulti(buffers)'),('UDP','N.ReleaseMultiPacketBuffer(packetBuffers)')]:
+            old=f'chain, err := resolveOutboundLx(selectedOutbound, N.Network{network}) // lx: a urltest group picks its node per connection\n\tif err != nil {{\n\t\t{release}\n\t\treturn err\n\t}}'
+            new=old+f'\n\tctx, qaOutbound, err := adapter.VentoQABindRoute(ctx, chain)\n\tif err != nil {{\n\t\t{release}\n\t\treturn err\n\t}}'
+            assert s.count(old)==1, network
+            s=s.replace(old,new)
+          old='outbound := chain[len(chain)-1]'
+          assert s.count(old)==2
+          s=s.replace(old,'outbound := qaOutbound')
+          p.write_text(s)
+          PYQA
           cp ../qa/singbox-native-selection-fixture/admission.go adapter/vento_qa_selection.go
           cp ../qa/singbox-native-selection-fixture/admission_test.go protocol/group/vento_qa_selection_test.go
-          sha256sum adapter/vento_qa_selection.go protocol/group/vento_qa_selection_test.go | tee ../qa-hook-hashes.txt
-          git diff -- adapter/chain_lx.go protocol/group/ > ../qa-hook-diff.txt
+          cp ../qa/singbox-native-selection-fixture/route_test.go route/vento_qa_route_test.go
+          sha256sum adapter/vento_qa_selection.go protocol/group/vento_qa_selection_test.go route/vento_qa_route_test.go | tee ../qa-hook-hashes.txt
+          git diff -- adapter/chain_lx.go protocol/group/ route/route.go > ../qa-hook-diff.txt
           go test -count=10 -timeout 8m -json -run '^TestVentoQAScoped' ./protocol/group | tee ../qa-selection.json
           python - <<'PYQA'
           import json,collections
@@ -124,6 +144,16 @@ jobs:
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           assert sum('VENTO_QA_SELECTION_PASS' in x.get('Output','') for x in entries)==100
           print('PINNED_GROUP_QA_SELECTION_PASS tests=100')
+          PYQA
+          go test -count=10 -timeout 8m -json -run '^TestVentoQAScopedRouter|^TestResolveOutboundLxStopsAtPerConnectionGroup$' ./route | tee ../qa-route.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-route.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==20
+          print('PINNED_ROUTE_QA_PASS tests=20 baseline=10')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()
@@ -136,3 +166,4 @@ jobs:
             qa-hook-hashes.txt
             qa-hook-diff.txt
             qa-selection.json
+            qa-route.json
