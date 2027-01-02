@@ -116,9 +116,13 @@ jobs:
           old='s.logger.ErrorContext(ctx, err)'
           assert s.count(old)==2
           s=s.replace(old,'if adapter.VentoQAAdmissionCancelled(ctx, err) { return nil, err }\n\t'+old)
-          old='s.group.Touch()'
-          assert s.count(old)==2
-          s=s.replace(old,'if !adapter.VentoQAHasScope(ctx) { s.group.Touch() }')
+          for signature in (
+            'func (s *URLTest) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {',
+            'func (s *URLTest) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {',
+          ):
+            old=signature+'\n\ts.group.Touch()'
+            assert s.count(old)==1
+            s=s.replace(old,signature+'\n\tif !adapter.VentoQAHasScope(ctx) { s.group.Touch() }')
           p.write_text(s)
           PYQA
           # Isolated router handoff QA; scope the selected chain before either
