@@ -46,12 +46,25 @@ jobs:
           path: core-evidence
       - name: Verify exact binding and create isolated QA APKs
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$(git -C android-source rev-parse HEAD)" = bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18463012214 --jq '.digest')" = sha256:5955724c0f5e1a0a12bb5a8e023bc69635f3389698e3f6928dc177866fbe89b6
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18463012214 --jq '.workflow_run.head_sha')" = edcd3a33b692ffeab2dbda878196600748234d67
           (cd core-evidence && sha256sum --check SHA256SUMS)
           grep -Fx 'VENTO_SCOPED_QA_ANDROID_BINDING_PASS abi=x86_64 variants=2' core-evidence/binding-result.txt
-          echo 'f281299101edd86e1e21481960510e7f0e533fefd22990fdc53ddbbc6bf80289  core-evidence/libbox.aar' | sha256sum -c -
+          # The binding build logged SHA256 of classes.jar, not the containing AAR.
+          # The exact cross-run artifact digest and SHA256SUMS verify the AAR bytes.
+          cat core-evidence/SHA256SUMS
+          python - <<'PYVERIFY'
+          import hashlib,zipfile
+          with zipfile.ZipFile("core-evidence/libbox.aar") as aar:
+              assert aar.testzip() is None
+              assert hashlib.sha256(aar.read("classes.jar")).hexdigest()=="f281299101edd86e1e21481960510e7f0e533fefd22990fdc53ddbbc6bf80289"
+              assert [n for n in aar.namelist() if n.startswith("jni/") and n.endswith(".so")]==["jni/x86_64/libbox.so"]
+          PYVERIFY
           mkdir -p android-source/app/libs
           cp core-evidence/libbox.aar android-source/app/libs/libbox-1.14.7-lx.48.aar
           python qa-source/qa/singbox-scoped-android-runtime/prepare.py android-source
