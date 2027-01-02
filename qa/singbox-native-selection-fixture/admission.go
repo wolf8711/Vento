@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
 	"io"
 	"net"
 	"sync"
@@ -271,7 +272,13 @@ func VentoQABindRoute(ctx context.Context, chain []Outbound) (context.Context, O
 			}
 		}
 		if matches && !bound.scope.retired.Load() {
-			return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), &ventoQARouteOutbound{Outbound: leaf}, nil
+			// Keep real leaf method sets for the actual ConnectionManager. Per-connection
+			// groups retain the prior deliberately narrow wrapper until all group opens
+			// can preserve native concrete protocol method sets as well.
+			if group {
+				return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), &ventoQARouteOutbound{Outbound: leaf}, nil
+			}
+			return context.WithValue(ctx, ventoTestScopeKey{}, ventoTestSelection{scope: bound.scope, path: path}), leaf, nil
 		}
 	}
 	return ctx, nil, ErrVentoTestSelectionDenied
@@ -328,4 +335,63 @@ func VentoQAHasScope(ctx context.Context) bool {
 	}
 	_, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
 	return ok
+}
+
+// Route-only QA seam. The concrete outbound and actual socket are not replaced;
+// the original upstream ConnectionManager keeps its optional dial/packet and
+// bufio interfaces. A scoped static leaf is admitted before dispatch and its
+// raw result plus ingress are registered before handshake/payload publication.
+// This does not certify kernel in-flight transmission or custom handlers.
+type VentoQARouteOpen struct {
+	scope  *VentoTestScope
+	cancel func()
+}
+type ventoQARoutePair struct{ remote, ingress io.Closer }
+
+func (p *ventoQARoutePair) Close() error { return errors.Join(p.remote.Close(), p.ingress.Close()) }
+func VentoQABeginRouteOpen(ctx context.Context, dialer N.Dialer) (context.Context, *VentoQARouteOpen, error) {
+	if !VentoQAHasScope(ctx) {
+		return ctx, nil, nil
+	}
+	if _, ok := dialer.(*ventoQARouteOutbound); ok { // existing guarded per-connection group methods
+		return ctx, nil, nil
+	}
+	leaf, ok := dialer.(Outbound)
+	if !ok {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	scope, group, err := ventoQAOpenScope(ctx, leaf)
+	if err != nil || scope == nil || group {
+		return ctx, nil, ErrVentoTestSelectionDenied
+	}
+	open, cancel, err := scope.openContext(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	return open, &VentoQARouteOpen{scope: scope, cancel: cancel}, nil
+}
+func (o *VentoQARouteOpen) Finish(ctx context.Context, remote, ingress io.Closer, onClose N.CloseHandlerFunc, err error) (N.CloseHandlerFunc, error) {
+	if o == nil {
+		return onClose, err
+	}
+	if err != nil || remote == nil || ingress == nil {
+		o.cancel()
+		if remote != nil {
+			_ = remote.Close()
+		}
+		if err == nil {
+			err = ErrVentoTestSelectionDenied
+		}
+		return onClose, err
+	}
+	owner, err := o.scope.publish(ctx, &ventoQARoutePair{remote: remote, ingress: ingress}, o.cancel)
+	if err != nil {
+		return onClose, err
+	}
+	return N.OnceClose(func(err error) {
+		_ = owner.close()
+		if onClose != nil {
+			onClose(err)
+		}
+	}), nil
 }

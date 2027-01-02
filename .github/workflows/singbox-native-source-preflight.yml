@@ -151,11 +151,12 @@ jobs:
             s=s.replace(old,new)
           p.write_text(s)
           PYQA
+          python ../qa/singbox-native-selection-fixture/patch_route_open.py
           cp ../qa/singbox-native-selection-fixture/admission.go adapter/vento_qa_selection.go
           cp ../qa/singbox-native-selection-fixture/admission_test.go protocol/group/vento_qa_selection_test.go
           cp ../qa/singbox-native-selection-fixture/route_test.go route/vento_qa_route_test.go
           sha256sum adapter/vento_qa_selection.go protocol/group/vento_qa_selection_test.go route/vento_qa_route_test.go | tee ../qa-hook-hashes.txt
-          git diff -- adapter/chain_lx.go protocol/group/ route/route.go > ../qa-hook-diff.txt
+          git diff -- adapter/chain_lx.go protocol/group/ route/route.go route/conn.go > ../qa-hook-diff.txt
           go test -count=10 -timeout 8m -json -run '^TestVentoQAScoped' ./protocol/group | tee ../qa-selection.json
           python - <<'PYQA'
           import json,collections
@@ -172,10 +173,11 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-route.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestVentoQAScopedRouterStaticUDP':10,'TestVentoQAScopedRouterEarlyPaths':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10},counts
+          assert counts=={'TestVentoQAScopedRouterStaticTCP':10,'TestVentoQAScopedRouterUDPChain':10,'TestVentoQAScopedRouterStaticUDP':10,'TestVentoQAScopedRouterEarlyPaths':10,'TestResolveOutboundLxStopsAtPerConnectionGroup':10,'TestVentoQAScopedRouterOptionalTCP':10,'TestVentoQAScopedRouterOptionalUDP':10,**{'TestVentoQAScopedRouterOptionalTCP/'+mode:10 for mode in ('allowed','wrong-path','held-retired')},**{'TestVentoQAScopedRouterOptionalUDP/'+mode:10 for mode in ('parallel-connected','parallel-packet','destination-packet')}},counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
           assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==40
-          print('PINNED_ROUTE_QA_PASS tests=40 baseline=10')
+          assert sum('VENTO_QA_OPTIONAL_ROUTE_PASS' in x.get('Output','') for x in entries)==20
+          print('PINNED_ROUTE_QA_PASS tests=120 baseline=10')
           PYQA
       - name: Verify actual scoped daemon lifecycle with independent loopback peers
         shell: bash

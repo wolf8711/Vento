@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/sagernet/sing-box/common/dialer"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -159,7 +161,10 @@ func TestVentoQAScopedRouterUDPChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := selected.ListenPacket(ctx, M.ParseSocksaddr("fixture.invalid:443"))
+		if selected != leaf {
+			t.Fatal("static outbound method set replaced")
+		}
+		c, err := adapter.VentoQAListenPacket(ctx, selected, M.ParseSocksaddr("fixture.invalid:443"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,4 +406,224 @@ func ventoQARouteContexts(bg context.Context, scope *adapter.VentoTestScope, pat
 		flow = bg
 	}
 	return flow, owner, clean
+}
+
+// Model the native optional interfaces while retaining real TCP/UDP sockets.
+// This witnesses the actual pinned ConnectionManager branch dispatch, not
+// real protocol handshakes or Android TUN.
+type ventoQAParallelLeaf struct {
+	ventoQARouteLeaf
+	parallelTCP, parallelUDP, serialUDP atomic.Int32
+	hold, entered                       chan struct{}
+	returned                            chan net.Conn
+}
+
+var _ dialer.ParallelNetworkDialer = (*ventoQAParallelLeaf)(nil)
+
+func (o *ventoQAParallelLeaf) DialParallel(ctx context.Context, network string, destination M.Socksaddr, addresses []netip.Addr) (net.Conn, error) {
+	return o.DialParallelNetwork(ctx, network, destination, addresses, nil, 0)
+}
+func (o *ventoQAParallelLeaf) DialParallelNetwork(ctx context.Context, network string, destination M.Socksaddr, _ []netip.Addr, _ *C.NetworkStrategy, _ time.Duration) (net.Conn, error) {
+	if network == N.NetworkTCP {
+		o.parallelTCP.Add(1)
+	} else {
+		o.parallelUDP.Add(1)
+	}
+	if o.hold != nil {
+		close(o.entered)
+		<-o.hold
+		ctx = context.Background()
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, destination.String())
+	if o.returned != nil {
+		o.returned <- conn
+	}
+	return conn, err
+}
+func (o *ventoQAParallelLeaf) ListenSerialNetworkPacket(ctx context.Context, destination M.Socksaddr, _ []netip.Addr, _ *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
+	o.serialUDP.Add(1)
+	c, e := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
+	return c, destination.Addr, e
+}
+
+type ventoQADestinationLeaf struct {
+	ventoQARouteLeaf
+	destinationUDP atomic.Int32
+}
+
+var _ dialer.PacketDialerWithDestination = (*ventoQADestinationLeaf)(nil)
+
+func (o *ventoQADestinationLeaf) ListenPacketWithDestination(ctx context.Context, destination M.Socksaddr) (net.PacketConn, netip.Addr, error) {
+	o.destinationUDP.Add(1)
+	c, e := (&net.ListenConfig{}).ListenPacket(ctx, "udp4", "127.0.0.1:0")
+	return c, destination.Addr, e
+}
+
+func TestVentoQAScopedRouterOptionalTCP(t *testing.T) {
+	var hits atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1); w.WriteHeader(204) }))
+	defer origin.Close()
+	for _, mode := range []string{"allowed", "wrong-path", "held-retired"} {
+		t.Run(mode, func(t *testing.T) {
+			leaf := &ventoQAParallelLeaf{ventoQARouteLeaf: ventoQARouteLeaf{resolveNode: resolveNode{tag: "optional"}, typ: "socks"}}
+			path := []adapter.VentoTestMember{ventoQARouteMember(leaf, false)}
+			if mode == "wrong-path" {
+				path[0].Tag = "wrong"
+			}
+			scope := adapter.NewVentoTestScope(path)
+			defer scope.Retire()
+			ctx, selected, err := adapter.VentoQABindRoute(scope.Context(context.Background()), []adapter.Outbound{leaf})
+			if mode == "wrong-path" {
+				if !errors.Is(err, adapter.ErrVentoTestSelectionDenied) || selected != nil || leaf.parallelTCP.Load() != 0 || leaf.calls.Load() != 0 {
+					t.Fatal("wrong path dispatched")
+				}
+				return
+			}
+			if err != nil || selected != leaf {
+				t.Fatal("concrete optional outbound lost", err)
+			}
+			if mode == "held-retired" {
+				leaf.hold = make(chan struct{})
+				leaf.entered = make(chan struct{})
+				leaf.returned = make(chan net.Conn, 1)
+				defer func() {
+					select {
+					case <-leaf.hold:
+					default:
+						close(leaf.hold)
+					}
+				}()
+			}
+			manager := NewConnectionManager(service.ContextWithPtr(context.Background(), urltest.NewHistoryStorage()), log.NewNOPFactory().NewLogger("optional"))
+			defer manager.CloseAll()
+			client, in := net.Pipe()
+			defer client.Close()
+			defer in.Close()
+			client.SetDeadline(time.Now().Add(2 * time.Second))
+			in.SetDeadline(time.Now().Add(2 * time.Second))
+			finish := make(chan error, 1)
+			before := hits.Load()
+			go manager.NewConnection(ctx, selected, in, adapter.InboundContext{Destination: M.ParseSocksaddr(origin.Listener.Addr().String()), DestinationAddresses: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}, N.OnceClose(func(err error) { finish <- err }))
+			if mode == "held-retired" {
+				select {
+				case <-leaf.entered:
+				case <-time.After(2 * time.Second):
+					t.Fatal("optional method not entered")
+				}
+				scope.Retire()
+				close(leaf.hold)
+				select {
+				case c := <-leaf.returned:
+					if c == nil {
+						t.Fatal("fixture did not return real late socket")
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("late result not returned")
+				}
+				select {
+				case e := <-finish:
+					if !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
+						t.Fatal("late result accepted", e)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("late socket not closed")
+				}
+				if hits.Load() != before || leaf.parallelTCP.Load() != 1 || leaf.calls.Load() != 0 {
+					t.Fatal("late payload or fallback")
+				}
+				return
+			}
+			if _, err := io.WriteString(client, "GET / HTTP/1.1\r\nHost: local-fixture\r\nConnection: keep-alive\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(client), &http.Request{Method: "GET"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 204 || hits.Load() != before+1 || leaf.parallelTCP.Load() != 1 || leaf.calls.Load() != 0 {
+				t.Fatal("wrong optional TCP dispatch")
+			}
+			scope.Retire()
+			select {
+			case <-finish:
+			case <-time.After(2 * time.Second):
+				t.Fatal("optional TCP not retired")
+			}
+		})
+	}
+	fmt.Println("VENTO_QA_OPTIONAL_ROUTE_PASS tcp_parallel=1 late_closed=1 wrong_before_dial=1 fallback=0")
+}
+
+func TestVentoQAScopedRouterOptionalUDP(t *testing.T) {
+	for _, mode := range []string{"parallel-connected", "parallel-packet", "destination-packet"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			in, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			client, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			for _, c := range []net.PacketConn{peer, in, client} {
+				_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+			}
+			parallel := &ventoQAParallelLeaf{ventoQARouteLeaf: ventoQARouteLeaf{resolveNode: resolveNode{tag: "optional"}, typ: "socks"}}
+			dest := &ventoQADestinationLeaf{ventoQARouteLeaf: ventoQARouteLeaf{resolveNode: resolveNode{tag: "optional"}, typ: "socks"}}
+			var leaf adapter.Outbound = parallel
+			if mode == "destination-packet" {
+				leaf = dest
+			}
+			scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQARouteMember(leaf, false)})
+			defer scope.Retire()
+			ctx, selected, err := adapter.VentoQABindRoute(scope.Context(context.Background()), []adapter.Outbound{leaf})
+			if err != nil || selected != leaf {
+				t.Fatal("optional outbound lost", err)
+			}
+			manager := NewConnectionManager(service.ContextWithPtr(context.Background(), urltest.NewHistoryStorage()), log.NewNOPFactory().NewLogger("optional-udp"))
+			defer manager.CloseAll()
+			target := M.ParseSocksaddr(peer.LocalAddr().String())
+			ingress := &ventoQARoutePacketIngress{PacketConn: SBufio.NewPacketConn(in), target: target, client: M.ParseSocksaddr(client.LocalAddr().String())}
+			metadata := adapter.InboundContext{Destination: target, UDPConnect: mode == "parallel-connected"}
+			if mode != "destination-packet" {
+				metadata.DestinationAddresses = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+			}
+			finish := make(chan error, 1)
+			manager.NewPacketConnection(ctx, selected, ingress, metadata, N.OnceClose(func(err error) { finish <- err }))
+			if _, err = client.WriteTo([]byte("OPTIONAL-UP"), in.LocalAddr()); err != nil {
+				t.Fatal(err)
+			}
+			b := make([]byte, 32)
+			n, from, err := peer.ReadFrom(b)
+			if err != nil || string(b[:n]) != "OPTIONAL-UP" {
+				t.Fatal("peer", err, string(b[:n]))
+			}
+			if _, err = peer.WriteTo([]byte("OPTIONAL-DOWN"), from); err != nil {
+				t.Fatal(err)
+			}
+			n, _, err = client.ReadFrom(b)
+			if err != nil || string(b[:n]) != "OPTIONAL-DOWN" {
+				t.Fatal("client", err, string(b[:n]))
+			}
+			counts := map[string]int32{"parallel-connected": parallel.parallelUDP.Load(), "parallel-packet": parallel.serialUDP.Load(), "destination-packet": dest.destinationUDP.Load()}
+			if counts[mode] != 1 || parallel.parallelUDP.Load()+parallel.serialUDP.Load()+dest.destinationUDP.Load() != 1 || parallel.calls.Load()+dest.calls.Load() != 0 {
+				t.Fatal("wrong UDP method", counts)
+			}
+			scope.Retire()
+			select {
+			case <-finish:
+			case <-time.After(2 * time.Second):
+				t.Fatal("optional packet not retired")
+			}
+		})
+	}
+	fmt.Println("VENTO_QA_OPTIONAL_ROUTE_PASS udp_connected=1 udp_parallel_packet=1 udp_destination=1 exact_echo=3 retired=3 fallback=0")
 }
