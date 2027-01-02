@@ -320,3 +320,12 @@ func VentoQABindIngress(ownerCtx, flowCtx context.Context) (context.Context, err
 	}
 	return owner.scope.Context(flowCtx), nil
 }
+
+// QA seam used by the exact daemon constructor test.
+func VentoQAHasScope(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	_, ok := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	return ok
+}

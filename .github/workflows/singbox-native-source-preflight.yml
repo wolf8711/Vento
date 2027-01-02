@@ -1,4 +1,4 @@
-name: Pinned sing-box-LX native RR QA
+name: Pinned sing-box-LX daemon lifecycle QA
 on:
   push:
     branches: [qa/singbox-native-admission-source]
@@ -10,7 +10,7 @@ permissions:
 jobs:
   upstream-group-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -177,6 +177,28 @@ jobs:
           assert sum('VENTO_QA_ROUTE_PASS' in x.get('Output','') for x in entries)==40
           print('PINNED_ROUTE_QA_PASS tests=40 baseline=10')
           PYQA
+      - name: Verify actual scoped daemon lifecycle with independent loopback peers
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          cd pinned-core
+          python ../qa/singbox-native-selection-fixture/patch_daemon.py
+          cp ../qa/singbox-native-selection-fixture/daemon_lifecycle.go daemon/vento_qa_lifecycle.go
+          cp ../qa/singbox-native-selection-fixture/daemon_lifecycle_test.go daemon/vento_qa_lifecycle_test.go
+          sha256sum daemon/vento_qa_lifecycle.go daemon/vento_qa_lifecycle_test.go ../qa/singbox-native-selection-fixture/patch_daemon.py | tee ../qa-daemon-hashes.txt
+          git diff -- daemon/started_service.go daemon/instance.go > ../qa-daemon-diff.txt
+          go test -count=3 -timeout 8m -json -run '^TestVentoQADaemon' ./daemon | tee ../qa-daemon.json
+          python - <<'PYQA'
+          import json,collections
+          entries=[json.loads(line) for line in open('../qa-daemon.json')]
+          counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
+          assert counts=={'TestVentoQADaemonLifecycle':3,'TestVentoQADaemonPlanDenial':3,'TestVentoQADaemonUnscopedAndImmutable':3},counts
+          assert not any(x.get('Action') in ('fail','skip') for x in entries)
+          assert sum('VENTO_QA_DAEMON_PASS' in x.get('Output','') for x in entries)==9
+          print('PINNED_DAEMON_LIFECYCLE_QA_PASS tests=9')
+          PYQA
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -189,3 +211,6 @@ jobs:
             qa-hook-diff.txt
             qa-selection.json
             qa-route.json
+            qa-daemon-hashes.txt
+            qa-daemon-diff.txt
+            qa-daemon.json
