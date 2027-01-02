@@ -1,11 +1,13 @@
 package group
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,7 +15,9 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/interrupt"
+	"github.com/sagernet/sing-box/common/urltest"
 	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -72,7 +76,7 @@ func ventoQASelector(tag string, node adapter.Outbound) *Selector {
 func ventoQAMember(n adapter.Outbound) adapter.VentoTestMember {
 	return adapter.VentoTestMember{Tag: n.Tag(), Type: n.Type()}
 }
-func ventoQATCP(t *testing.T, s *Selector, ctx context.Context) {
+func ventoQATCP(t *testing.T, s adapter.Outbound, ctx context.Context) {
 	t.Helper()
 	c, err := s.DialContext(ctx, N.NetworkTCP, M.Socksaddr{})
 	if err != nil {
@@ -90,7 +94,7 @@ func ventoQATCP(t *testing.T, s *Selector, ctx context.Context) {
 		t.Fatalf("payload %q %v", b, e)
 	}
 }
-func ventoQAUDP(t *testing.T, s *Selector, ctx context.Context) {
+func ventoQAUDP(t *testing.T, s adapter.Outbound, ctx context.Context) {
 	t.Helper()
 	p, err := s.ListenPacket(ctx, M.Socksaddr{})
 	if err != nil {
@@ -120,7 +124,7 @@ func ventoQAUDP(t *testing.T, s *Selector, ctx context.Context) {
 		t.Fatalf("echo %q %v", b[:n], e)
 	}
 }
-func ventoQADenied(t *testing.T, s *Selector, ctx context.Context) {
+func ventoQADenied(t *testing.T, s adapter.Outbound, ctx context.Context) {
 	t.Helper()
 	if c, e := s.DialContext(ctx, N.NetworkTCP, M.Socksaddr{}); !errors.Is(e, adapter.ErrVentoTestSelectionDenied) {
 		if c != nil {
@@ -361,4 +365,121 @@ func TestVentoQAScopedLateDial(t *testing.T) {
 		t.Fatalf("late socket not closed: %d %v", n, e)
 	}
 	fmt.Println("VENTO_QA_SELECTION_PASS pending_cancel=1 late_result_closed=1 payload=0")
+}
+
+func TestVentoQAScopedActualURLTest(t *testing.T) {
+	a := &ventoQANode{tag: "a", typ: "socks"}
+	b := &ventoQANode{tag: "b", typ: "http"}
+	g := &URLTestGroup{ctx: context.Background(), logger: logger.NOP(), outbounds: []adapter.Outbound{a, b}, history: urltest.NewHistoryStorage(), interruptGroup: interrupt.NewGroup()}
+	policy := &orderedPolicy{g: g}
+	g.policy = policy
+	s := &URLTest{Adapter: outbound.NewAdapter(C.TypeURLTest, "root", []string{N.NetworkTCP, N.NetworkUDP}, []string{"a", "b"}), group: g, logger: logger.NOP()}
+	scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(a)})
+	ctx := scope.Context(context.Background())
+	ventoQATCP(t, s, ctx)
+	ventoQAUDP(t, s, ctx)
+	g.selectedOutboundTCP.Store(b)
+	g.selectedOutboundUDP.Store(b)
+	ventoQADenied(t, s, ctx)
+	if a.tcp.Load() != 1 || a.udp.Load() != 1 || b.tcp.Load()+b.udp.Load() != 0 {
+		t.Fatal("actual URLTest picked wrong leaf")
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS urltest_initial_tcp_udp=2 denied_leaf_calls=0")
+}
+func TestVentoQAScopedPenaltyRetry(t *testing.T) {
+	dead := &penaltyDialNode{tag: "dead", typ: C.TypeVLESS, err: context.DeadlineExceeded}
+	alive := &penaltyDialNode{tag: "alive", typ: C.TypeTrojan, addr: "server"}
+	g := newPenaltyTestGroup(t, []*penaltyDialNode{dead, alive}, map[string]uint16{"dead": 10, "alive": 50})
+	g.selectedOutboundTCP.Store(dead)
+	denied := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(dead)})
+	if c, _, ok := g.penaltyFailoverDial(denied.Context(context.Background()), N.NetworkTCP, M.Socksaddr{}, dead, context.DeadlineExceeded); ok {
+		c.Close()
+		t.Fatal("disallowed penalty fallback opened")
+	}
+	if alive.dials != 0 || g.selectedOutboundTCP.Load() != adapter.Outbound(dead) {
+		t.Fatal("false selection or denied dial")
+	}
+	allowed := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(dead)}, []adapter.VentoTestMember{ventoQAMember(alive)})
+	c, used, ok := g.penaltyFailoverDial(allowed.Context(context.Background()), N.NetworkTCP, M.Socksaddr{}, dead, context.DeadlineExceeded)
+	if !ok || used != alive {
+		t.Fatal("allowed penalty retry failed")
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 204 || alive.dials != 1 || g.selectedOutboundTCP.Load() != adapter.Outbound(alive) {
+		t.Fatal("incorrect penalty retry witness")
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS penalty_retry denied_calls=0 allowed_calls=1 exact_http204=1")
+}
+
+type ventoQALatePacketNode struct {
+	ventoQANode
+	entered, cancelled, release chan struct{}
+	packet                      net.PacketConn
+}
+
+func (n *ventoQALatePacketNode) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
+	n.udp.Add(1)
+	close(n.entered)
+	<-ctx.Done()
+	close(n.cancelled)
+	<-n.release
+	packet, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	n.packet = packet
+	return packet, err
+}
+func TestVentoQAScopedLatePacket(t *testing.T) {
+	late := &ventoQALatePacketNode{ventoQANode: ventoQANode{tag: "late", typ: "socks"}, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
+	s := ventoQASelector("root", late)
+	scope := adapter.NewVentoTestScope([]adapter.VentoTestMember{ventoQAMember(late)})
+	ctx := scope.Context(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		p, e := s.ListenPacket(ctx, M.Socksaddr{})
+		if p != nil {
+			p.Close()
+		}
+		done <- e
+	}()
+	wait := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("witness timeout")
+		}
+	}
+	wait(late.entered)
+	scope.Retire()
+	wait(late.cancelled)
+	close(late.release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, adapter.ErrVentoTestSelectionDenied) {
+			t.Fatalf("late packet result %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("late packet result hung")
+	}
+	if late.packet == nil {
+		t.Fatal("late fixture did not produce socket")
+	}
+	defer late.packet.Close()
+	peer, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if _, err = late.packet.WriteTo([]byte("NO"), peer.LocalAddr()); err == nil {
+		t.Fatal("late UDP socket remained usable")
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS pending_udp_cancel=1 late_packet_closed=1 payload=0")
 }
