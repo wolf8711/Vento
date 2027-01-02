@@ -483,3 +483,144 @@ func TestVentoQAScopedLatePacket(t *testing.T) {
 	}
 	fmt.Println("VENTO_QA_SELECTION_PASS pending_udp_cancel=1 late_packet_closed=1 payload=0")
 }
+
+// This exercises the pinned upstream round-robin retry implementation with
+// its real local HTTP fixture, not a reconstruction of its selection algorithm.
+// The health-probe fixture stays local; asynchronous probe traffic is NOT part
+// of the QA scope contract.
+func TestVentoQAScopedRRHealTCP(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		f := newHealFixture(t, []string{"a", "b", "c"}, []string{"a", "b", "c"}, 0)
+		f.fresh("a", "b", "c")
+		paths := [][]adapter.VentoTestMember{{ventoQAMember(f.nodes["a"])}}
+		if allow {
+			paths = append(paths, []adapter.VentoTestMember{ventoQAMember(f.nodes["b"])})
+		}
+		scope := adapter.NewVentoTestScope(paths...)
+		conn, ok := f.fail(scope.Context(context.Background()), "a")
+		if ok != allow {
+			if conn != nil {
+				conn.Close()
+			}
+			t.Fatalf("round-robin retry ok=%v want=%v", ok, allow)
+		}
+		if !allow {
+			if conn != nil || f.nodes["b"].dials.Load() != 0 || f.nodes["c"].dials.Load() != 0 {
+				t.Fatal("denied fallback opened")
+			}
+			f.waitCheck(t)
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: local\r\nConnection: keep-alive\r\n\r\n"); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "GET"})
+		if err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 204 || f.nodes["b"].dials.Load() != 1 || f.nodes["c"].dials.Load() != 0 {
+			conn.Close()
+			t.Fatal("wrong round-robin retry witness")
+		}
+		scope.Retire()
+		if _, err := conn.Write([]byte("retired")); err == nil {
+			conn.Close()
+			t.Fatal("retired RR TCP usable")
+		}
+		conn.Close()
+		f.waitCheck(t)
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS rr_tcp denied_dial=0 allowed_dial=1 http204=1 retired_closed=1")
+}
+
+// Replace only the allowed UDP retry leaf's data socket with real local UDP.
+// The pinned test fixture continues to provide selection, health, and the
+// failed and TCP-only members, and never contacts an external destination.
+type ventoQARRLocalUDP struct{ *udpNode }
+
+func (n *ventoQARRLocalUDP) ListenPacket(ctx context.Context, d M.Socksaddr) (net.PacketConn, error) {
+	n.listens.Add(1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return net.ListenPacket("udp4", "127.0.0.1:0")
+}
+func TestVentoQAScopedRRHealUDP(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		f := newUDPFixture(t, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		f.fresh("a", "b", "c")
+		f.udp["a"].listenFail.Store(true)
+		f.udp["b"].tcpOnly = true
+		leaf := &ventoQARRLocalUDP{udpNode: f.udp["c"]}
+		f.g.outbound.(*fakeManager).byTag["c"] = leaf
+		f.g.outbounds[2] = leaf
+		paths := [][]adapter.VentoTestMember{{ventoQAMember(f.udp["a"])}}
+		if allow {
+			paths = append(paths, []adapter.VentoTestMember{ventoQAMember(leaf)})
+		}
+		scope := adapter.NewVentoTestScope(paths...)
+		packet, err := f.listen(scope.Context(context.Background()))
+		if !allow {
+			if err == nil || packet != nil || f.listens("a") != 1 || f.listens("b") != 0 || f.listens("c") != 0 {
+				if packet != nil {
+					packet.Close()
+				}
+				t.Fatal("wrong denied UDP retry")
+			}
+			f.waitCheck(t)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		peer, e := net.ListenPacket("udp4", "127.0.0.1:0")
+		if e != nil {
+			packet.Close()
+			t.Fatal(e)
+		}
+		_ = packet.SetDeadline(time.Now().Add(2 * time.Second))
+		_ = peer.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, e = packet.WriteTo([]byte("RR-UP"), peer.LocalAddr()); e != nil {
+			peer.Close()
+			packet.Close()
+			t.Fatal(e)
+		}
+		buf := make([]byte, 16)
+		n, from, e := peer.ReadFrom(buf)
+		if e != nil || string(buf[:n]) != "RR-UP" {
+			peer.Close()
+			packet.Close()
+			t.Fatalf("actual peer payload %q %v", buf[:n], e)
+		}
+		if _, e = peer.WriteTo([]byte("RR-DOWN"), from); e != nil {
+			peer.Close()
+			packet.Close()
+			t.Fatal(e)
+		}
+		n, _, e = packet.ReadFrom(buf)
+		if e != nil || string(buf[:n]) != "RR-DOWN" {
+			peer.Close()
+			packet.Close()
+			t.Fatalf("actual client payload %q %v", buf[:n], e)
+		}
+		if f.listens("a") != 1 || f.listens("b") != 0 || f.listens("c") != 1 {
+			peer.Close()
+			packet.Close()
+			t.Fatal("wrong RR UDP leaf")
+		}
+		scope.Retire()
+		if _, e = packet.WriteTo([]byte("retired"), peer.LocalAddr()); e == nil {
+			peer.Close()
+			packet.Close()
+			t.Fatal("retired RR UDP usable")
+		}
+		peer.Close()
+		packet.Close()
+		f.waitCheck(t)
+	}
+	fmt.Println("VENTO_QA_SELECTION_PASS rr_udp denied_retry=0 tcp_only_skipped=1 actual_echo=1 retired_closed=1")
+}

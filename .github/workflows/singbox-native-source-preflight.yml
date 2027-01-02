@@ -1,4 +1,4 @@
-name: Pinned sing-box-LX native open paths QA
+name: Pinned sing-box-LX native RR QA
 on:
   push:
     branches: [qa/singbox-native-admission-source]
@@ -75,6 +75,8 @@ jobs:
           assert text.count(old)==1
           p.write_text(text.replace(old,'func resolveChainLeafOriginalVentoQA(ctx context.Context, picked Outbound)'))
           PYQA
+          test "$(git hash-object protocol/group/urltest_rr_heal_lx_test.go)" = '6a95c4b652222153499b66744d1d57c37b42a08c'
+          test "$(git hash-object protocol/group/urltest_rr_udp_lx_test.go)" = '869e46449074d3eef88577693aee966c2ae3377b'
           # Each actual group open (initial and retry) is checked against the
           # resolved scope in this disposable fixture. Guard exact file blobs
           # before making a narrowly enumerated edit.
@@ -117,11 +119,11 @@ jobs:
           import json,collections
           entries=[json.loads(line) for line in open('../qa-selection.json')]
           counts=collections.Counter(x['Test'] for x in entries if x.get('Action')=='pass' and 'Test' in x)
-          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10}
+          expected={'TestVentoQAScopedSelector':10,'TestVentoQAScopedNestedAndDirect':10,'TestVentoQAScopedOrderedRetry':10,'TestVentoQAScopedActualOpenRetirement':10,'TestVentoQAScopedLateDial':10,'TestVentoQAScopedActualURLTest':10,'TestVentoQAScopedPenaltyRetry':10,'TestVentoQAScopedLatePacket':10,'TestVentoQAScopedRRHealTCP':10,'TestVentoQAScopedRRHealUDP':10}
           assert counts==expected, counts
           assert not any(x.get('Action') in ('fail','skip') for x in entries)
-          assert sum('VENTO_QA_SELECTION_PASS' in x.get('Output','') for x in entries)==80
-          print('PINNED_GROUP_QA_SELECTION_PASS tests=80')
+          assert sum('VENTO_QA_SELECTION_PASS' in x.get('Output','') for x in entries)==100
+          print('PINNED_GROUP_QA_SELECTION_PASS tests=100')
           PYQA
       - uses: actions/upload-artifact@v4
         if: always()
