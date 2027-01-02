@@ -40,9 +40,10 @@ type ventoQAHTTPSConfig struct {
 // The explicit constructor knows the TLS options before any TLS initialization.
 // An allowlist, not a blacklist, also denies newly added fields by default.
 // This first witness admits only ordinary HTTP/1.1 with explicit no-fragment.
-func VentoQANewHTTPS(ctx context.Context, a boxDNS.TransportAdapter, logger log.ContextLogger, base *dialer.DetourDialer, endpoint M.Socksaddr, destination url.URL, options option.OutboundTLSOptions) (*HTTPSTransport, error) {
+func VentoQANewHTTPS(ctx context.Context, a boxDNS.TransportAdapter, logger log.ContextLogger, candidate N.Dialer, endpoint M.Socksaddr, destination url.URL, options option.OutboundTLSOptions) (*HTTPSTransport, error) {
 	deny := adapter.ErrVentoTestSelectionDenied
-	if base == nil || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || options.ServerName == "" || !options.Enabled || options.RecordFragment == nil || *options.RecordFragment || len(options.ALPN) != 1 || options.ALPN[0] != "http/1.1" {
+	base, exact := candidate.(*dialer.DetourDialer)
+	if !exact || base == nil || !endpoint.Addr.IsLoopback() || endpoint.Port == 0 || endpoint.Fqdn != "" || options.ServerName == "" || !options.Enabled || options.RecordFragment == nil || *options.RecordFragment || len(options.ALPN) != 1 || options.ALPN[0] != "http/1.1" {
 		return nil, deny
 	}
 	allowed := option.OutboundTLSOptions{Enabled: true, Engine: options.Engine, ServerName: options.ServerName, ALPN: options.ALPN, Certificate: options.Certificate, RecordFragment: options.RecordFragment}
