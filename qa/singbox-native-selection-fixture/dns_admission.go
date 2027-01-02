@@ -16,13 +16,14 @@ import (
 )
 
 type ventoQADNSGrant struct {
-	scope     *VentoTestScope
-	transport any
-	detour    N.Dialer
-	leaf      Outbound
-	endpoint  M.Socksaddr
-	network   string
-	busy      bool // scope.mu
+	scope       *VentoTestScope
+	transport   any
+	detour      N.Dialer
+	leaf        Outbound
+	endpoint    M.Socksaddr
+	network     string
+	busy        bool // scope.mu
+	hijackToken any  // one immutable route writer grant for this source
 }
 
 type VentoQADNSBinding struct {
@@ -194,4 +195,29 @@ func VentoQADNSWithOwner(ctx, owner context.Context) context.Context {
 func ventoQADNSOwnerCancelled(ctx context.Context) bool {
 	owner, ok := ctx.Value(ventoQADNSOwnerKey{}).(context.Context)
 	return ok && owner.Err() != nil
+}
+
+// Only one immutable route/writer grant may ever be claimed for a scoped DNS
+// transport. A second Router, even with the same scope and tag, cannot borrow
+// the grant or bypass its still-pending packet writer.
+func VentoQADNSHijackGrant(ctx context.Context, transport DNSTransport, token any, claim bool) bool {
+	if !ventoQAExactPointer(token) || VentoQADNSRouterValidate(ctx, transport) != nil {
+		return false
+	}
+	bound := ctx.Value(ventoTestScopeKey{}).(ventoTestSelection)
+	s := bound.scope
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.dnsGrant
+	if s.retired.Load() || ctx.Err() != nil || ventoQADNSOwnerCancelled(ctx) || g == nil || g.transport != transport {
+		return false
+	}
+	if claim {
+		if g.hijackToken != nil {
+			return false
+		}
+		g.hijackToken = token
+		return true
+	}
+	return g.hijackToken == token
 }
