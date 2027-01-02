@@ -32,6 +32,14 @@ type qaCommandHandler struct{ CommandServerHandler }
 
 func (qaCommandHandler) WriteDebugMessage(string) {}
 
+// The upstream config-check stub deliberately returns os.ErrInvalid from
+// interfaceMonitorStub.Start. Runtime QA instead uses the normal Linux
+// kernel network monitors, with no TUN and no route-table mutation.
+type qaCommandRuntimePlatform struct{ *platformInterfaceStub }
+
+func (qaCommandRuntimePlatform) UsePlatformDefaultInterfaceMonitor() bool { return false }
+func (qaCommandRuntimePlatform) UsePlatformAutoDetectInterfaceControl() bool { return false }
+
 func qaCommandSetup(t *testing.T) {
 	t.Helper()
 	// No Setup(): avoid modifying global stderr in the test process.
@@ -44,8 +52,8 @@ func qaNewCommand(t *testing.T, config string) *CommandServer {
 	t.Helper()
 	cmd, err := newCommandServerVentoQA(qaCommandHandler{}, nil, func(opts daemon.ServiceOptions) (*daemon.StartedService, error) {
 		// The actual mobile platform adapter is not exercised on Linux. Use the
-		// upstream no-platform stub, never install a TUN or change host routes.
-		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, (*platformInterfaceStub)(nil))
+		// Linux runtime stub with real network monitors, never install a TUN.
+		opts.Context = service.ContextWith[adapter.PlatformInterface](opts.Context, qaCommandRuntimePlatform{&platformInterfaceStub{}})
 		return daemon.NewVentoQACommandScopedService(opts, sha256.Sum256([]byte(config)), [][]adapter.VentoTestMember{{
 			{Tag: "auto", Type: "selector"}, {Tag: "peer-a", Type: "direct", AllowDirect: true},
 		}})
