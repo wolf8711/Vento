@@ -1,0 +1,229 @@
+name: Disposable Vento exact source native phase trace TUN QA
+on:
+  push:
+    branches: [qa/singbox-native-admission-source]
+    paths:
+      - '.github/workflows/singbox-scoped-source-native-trace-runtime-qa.yml'
+      - 'qa/singbox-scoped-source-native-trace-runtime/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scope-tun:
+    name: Source trace API ${{ matrix.api }} ${{ matrix.condition }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {api: 29, condition: baseline}
+          - {api: 33, condition: baseline}
+          - {api: 33, condition: stable}
+          - {api: 36, condition: baseline}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VENTO_RUNTIME_SMOKE: 'true'
+      VENTO_NATIVE_PROVIDER_RUNTIME_FIXTURE: 'true'
+      FIXTURE_API: ${{ matrix.api }}
+      FIXTURE_CONDITION: ${{ matrix.condition }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: qa-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
+          path: android-source
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.13'
+      - uses: actions/download-artifact@v7
+        with:
+          name: vento-scoped-native-trace-binding-qa-x86_64
+          run-id: 53310197384
+          github-token: ${{ github.token }}
+          path: core-evidence
+      - name: Verify exact binding and create isolated QA APKs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git -C android-source rev-parse HEAD)" = bcb51f48cd7e3a9f600e35e200ced8d1ec5bdf9f
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18470657475 --jq '.digest')" = sha256:c3765437d24730f9e8f8015d1615dee61901a45475a61c2a6a71717b8a86bcbc
+          test "$(gh api repos/wolf8711/Vento/actions/artifacts/18470657475 --jq '.workflow_run.head_sha')" = 55675930607b2feb302766ac3c1a4b2a71c52906
+          (cd core-evidence && sha256sum --check SHA256SUMS)
+          grep -Fx 'VENTO_SCOPED_NATIVE_TRACE_ANDROID_BINDING_PASS abi=x86_64 variants=2' core-evidence/binding-result.txt
+          # The binding build logged SHA256 of classes.jar, not the containing AAR.
+          # The exact cross-run artifact digest and SHA256SUMS verify the AAR bytes.
+          cat core-evidence/SHA256SUMS
+          python - <<'PYVERIFY'
+          import hashlib,zipfile
+          with zipfile.ZipFile("core-evidence/libbox.aar") as aar:
+              assert aar.testzip() is None
+              assert hashlib.sha256(aar.read("classes.jar")).hexdigest()=="2c0c4ecbbea0a764cb2304c153c254c4f2d8bd9124cbbdfd0cc76d44ac807fc5"
+              assert [n for n in aar.namelist() if n.startswith("jni/") and n.endswith(".so")]==["jni/x86_64/libbox.so"]
+          PYVERIFY
+          mkdir -p android-source/app/libs
+          cp core-evidence/libbox.aar android-source/app/libs/libbox-1.14.7-lx.48.aar
+          python qa-source/qa/singbox-scoped-source-native-trace-runtime/prepare.py android-source
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?missing Android SDK}}"
+          manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | head -n 1)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager | head -n 1)"
+          yes | "$manager" --licenses >/dev/null || true
+          image="system-images;android-$FIXTURE_API;default;x86_64"
+          "$manager" --install platform-tools emulator "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0" "$image"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+          sudo chmod 666 /dev/kvm
+          "$sdk/emulator/emulator" -accel-check
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/vento-scoped-runtime-avds"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$avdmanager" create avd --force --name scoped-runtime --package "$image" --path "$ANDROID_AVD_HOME/scoped-runtime.avd"
+          cd android-source
+          gradle --no-daemon :app:assembleRelease :app:assembleReleaseAndroidTest
+          bash .github/fixtures/native-provider-source-runtime/admin/build.sh
+      - name: Actual source-bound native scope and held TLS retirement
+        shell: bash
+        run: |
+          set -euo pipefail
+          fix="$RUNNER_TEMP/scoped-runtime-evidence"
+          mkdir -p "$fix"
+          fixtures="$PWD/qa-source/qa/singbox-scoped-source-native-trace-runtime"
+          export ANDROID_SERIAL=emulator-5580
+          ep=""
+          hp=""
+          cleanup() {
+            timeout 15 adb logcat -d > "$fix/logcat.txt" 2>&1 || true
+            if [[ -n "${mounted_pids:-}" && -n "${ca_dir:-}" ]]; then
+              for pid in $mounted_pids; do timeout 10 adb shell "nsenter --mount=/proc/$pid/ns/mnt -- umount '$ca_dir'" || true; done
+            fi
+            if [[ "${stage_created:-false}" == true ]]; then timeout 10 adb shell "rm -rf '$stage'" || true; fi
+            timeout 10 adb emu kill || true
+            if [[ -n "$ep" ]]; then kill "$ep" 2>/dev/null || true; fi
+            if [[ -n "$hp" ]]; then kill "$hp" 2>/dev/null || true; fi
+            sudo iptables -D OUTPUT -d 1.1.1.1/32 -p tcp --dport 443 -m comment --comment vento-scoped-source-deny -j REJECT 2>/dev/null || true
+            sudo iptables -D FORWARD -d 1.1.1.1/32 -p tcp --dport 443 -m comment --comment vento-scoped-source-deny -j REJECT 2>/dev/null || true
+            rm -f "$fix/key.pem"
+          }
+          trap cleanup EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=10.0.2.2' -addext 'subjectAltName=IP:10.0.2.2' -addext 'basicConstraints=critical,CA:TRUE' -keyout "$fix/key.pem" -out "$fix/cert.pem"
+          CERT="$(openssl x509 -in "$fix/cert.pem" -outform DER | base64 -w0)"
+          python -u "$fixtures/peer.py" "$fix/peer.jsonl" "$fix/cert.pem" "$fix/key.pem" > "$fix/peer.log" 2>&1 &
+          hp=$!
+          sudo iptables -I OUTPUT 1 -d 1.1.1.1/32 -p tcp --dport 443 -m comment --comment vento-scoped-source-deny -j REJECT
+          sudo iptables -I FORWARD 1 -d 1.1.1.1/32 -p tcp --dport 443 -m comment --comment vento-scoped-source-deny -j REJECT
+          for i in {1..50}; do kill -0 "$hp"; if grep -Fxq READY "$fix/peer.log"; then break; fi; sleep 0.1; done
+          grep -Fx READY "$fix/peer.log"
+          emulator -avd scoped-runtime -port 5580 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -wipe-data > "$fix/emulator.log" 2>&1 &
+          ep=$!
+          timeout 240 adb wait-for-device
+          for i in {1..100}; do
+            kill -0 "$ep" "$hp"
+            if [[ "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 10 adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          cd android-source
+          sha256sum app/build/outputs/apk/release/*.apk app/build/outputs/apk/androidTest/release/*.apk > "$fix/apk-sha256.txt"
+          timeout 120 adb install -t app/build/outputs/apk/release/*.apk
+          timeout 120 adb install -t app/build/outputs/apk/androidTest/release/*.apk
+          timeout 120 adb install -t .github/fixtures/native-provider-source-runtime/admin/admin.apk
+          # Ephemeral test trust anchor; exact emulator namespaces only.
+          echo "CA_SETUP root" | tee "$fix/ca-remount.txt"
+          for i in 1 2 3; do
+              if timeout 30 adb root; then break; fi
+              timeout 60 adb wait-for-device
+              sleep 2
+          done
+          timeout 60 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
+          hash="$(openssl x509 -in "$fix/cert.pem" -subject_hash_old -noout | head -1)"
+          ca_sha="$(openssl x509 -in "$fix/cert.pem" -outform DER | sha256sum | cut -d' ' -f1)"
+          # The exact client keeps platform TLS verification enabled. A test-only
+          # system CA is necessary, but AOSP images differ in remount support and
+          # Android 14+ may use the Conscrypt APEX instead of /system. Preserve all
+          # existing roots and bind a copy into the disposable emulator's zygote
+          # mount namespaces. Never modify real devices or loosen TLS verification.
+          ca_dir=/system/etc/security/cacerts
+          if (( FIXTURE_API >= 34 )) && adb shell 'test -d /apex/com.android.conscrypt/cacerts && test -n "$(ls -A /apex/com.android.conscrypt/cacerts)"'; then
+              ca_dir=/apex/com.android.conscrypt/cacerts
+          fi
+          printf '%s\n' "$ca_dir" > "$fix/ca-directory.txt"
+          stage=/data/local/tmp/vento-provider-ca
+          target="$stage/$hash.0"
+          adb shell "test ! -e '$stage' && mkdir '$stage'"
+          stage_created=true
+          adb shell "cp -R '$ca_dir/.' '$stage/' && test ! -e '$target'"
+          adb push "$fix/cert.pem" "$target"
+          # Use the exact SELinux labels of an existing system certificate and its
+          # directory; no permissive mode or policy changes.
+          dir_context="$(adb shell "ls -Zd '$ca_dir'" | awk '{print $1}' | tr -d '\r')"
+          file_context="$(adb shell "ls -Z '$ca_dir' | head -1" | awk '{print $1}' | tr -d '\r')"
+          [[ "$dir_context" == u:object_r:* && "$file_context" == u:object_r:* ]]
+          adb shell "chown -R root:root '$stage' && chmod 755 '$stage' && chmod 644 '$stage'/* && chcon '$dir_context' '$stage' && chcon '$file_context' '$stage'/*"
+          adb shell cat "$target" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
+          adb shell am force-stop com.vento.vpn
+          # pidof may emit a bogus 0 for a missing secondary zygote on 64-bit-only images.
+          # Enumerate the live process table and validate real positive PID namespaces.
+          adb shell 'ps -A -o PID,NAME' | tr -d '\r' > "$fix/zygote-processes.txt"
+          zygotes="$(awk '$1 ~ /^[0-9]+$/ && $1 > 1 && ($2=="zygote" || $2=="zygote64") {print $1}' "$fix/zygote-processes.txt")"
+          [[ -n "$zygotes" ]]
+          mounted_pids=""
+          for pid in $zygotes; do
+              [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]
+              echo "CA_NAMESPACE pid=$pid" | tee -a "$fix/ca-namespaces.txt"
+              adb shell "test -e /proc/$pid/ns/mnt"
+              # Android 14 Toybox may resolve -t to PID 0. Use the documented
+              # explicit namespace file, verified against the live process table.
+              # Verify the tool really entered this exact namespace before any mount.
+              expected_ns="$(adb shell "readlink /proc/$pid/ns/mnt" | tr -d '\r')"
+              [[ "$expected_ns" =~ ^mnt:\[[0-9]+\]$ ]]
+              entered_ns="$(adb shell "nsenter --mount=/proc/$pid/ns/mnt -- readlink /proc/self/ns/mnt" | tr -d '\r')"
+              [[ "$entered_ns" == "$expected_ns" ]]
+              # Distinct zygotes may share a mount namespace; avoid stacking mounts.
+              if ! adb shell "nsenter --mount=/proc/$pid/ns/mnt -- test -f '$ca_dir/$hash.0'"; then
+                  adb shell "nsenter --mount=/proc/$pid/ns/mnt -- mount -o bind '$stage' '$ca_dir'"
+                  mounted_pids="$mounted_pids $pid"
+              fi
+              adb shell "nsenter --mount=/proc/$pid/ns/mnt -- ls -lZ '$ca_dir/$hash.0'" | tee -a "$fix/ca-install.txt"
+              adb shell "nsenter --mount=/proc/$pid/ns/mnt -- cat '$ca_dir/$hash.0'" | openssl x509 -outform DER | sha256sum | grep -Fx "$ca_sha  -"
+          done
+          # A previous disposable API36 runner rejected device ownership
+          # because Android reported an account before VPN testing. Capture
+          # the actual state before ownership, never remove accounts or
+          # bypass the device policy checks.
+          adb shell am get-current-user | tee "$fix/current-user.txt"
+          test "$(tr -d '\r\n' < "$fix/current-user.txt")" = 0
+          adb shell dumpsys account > "$fix/account-preflight.txt"
+          adb shell dpm set-device-owner --user 0 com.vento.fixture.admin/.FixtureAdmin 2>&1 | tee "$fix/device-owner.txt"
+          adb shell am instrument -w -r -e mode READ com.vento.fixture.admin/.AdminInstrumentation | tee "$fix/owner-readback.txt"
+          grep -F 'owner=true' "$fix/owner-readback.txt"
+          adb logcat -c
+          timeout 120 adb shell am instrument -w -r -e class com.vento.vpn.platform.ScopedBindingRuntimeFixtureTest -e fixture isolated-disposable -e networkCondition "$FIXTURE_CONDITION" -e fixtureCert "$CERT" com.vento.vpn.test/androidx.test.runner.AndroidJUnitRunner | tee "$fix/instrument.txt"
+          adb logcat -d -s ScopedBindingFixture:I > "$fix/fixture-log.txt"
+          grep -F 'OK (1 test)' "$fix/instrument.txt"
+          python "$fixtures/verify.py" "$fix/fixture-log.txt" "$fix/peer.jsonl" | tee "$fix/verification.txt"
+          sudo iptables -L OUTPUT -nvx | grep vento-scoped-source-deny > "$fix/egress-deny.txt"
+          sudo iptables -L FORWARD -nvx | grep vento-scoped-source-deny >> "$fix/egress-deny.txt"
+          awk '$1!=0 { exit 1 } END { if(NR!=2) exit 1 }' "$fix/egress-deny.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: scoped-source-native-trace-api${{ matrix.api }}-${{ matrix.condition }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/scoped-runtime-evidence/*.jsonl
+            ${{ runner.temp }}/scoped-runtime-evidence/*.txt
+            ${{ runner.temp }}/scoped-runtime-evidence/*.log
+          if-no-files-found: warn
